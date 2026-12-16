@@ -1,0 +1,211 @@
+services:
+  identity-db:
+    image: postgres:13
+    environment:
+      POSTGRES_USER: eventhub
+      POSTGRES_PASSWORD: eventhub_local
+      POSTGRES_DB: eventhub_identity
+    ports:
+      - "127.0.0.1:5436:5432"
+    volumes:
+      - identity-db-data:/var/lib/postgresql/data
+      - ./services/identity/sql/001_identity.sql:/docker-entrypoint-initdb.d/001_identity.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U eventhub -d eventhub_identity"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  identity:
+    build: ./services/identity
+    command: ["sh", "-c", "python -m app.bootstrap && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+    environment:
+      IDENTITY_DATABASE_URL: postgresql://eventhub:eventhub_local@identity-db:5432/eventhub_identity
+      IDENTITY_ADMIN_EMAIL: ${IDENTITY_ADMIN_EMAIL:?Set IDENTITY_ADMIN_EMAIL in .env}
+      IDENTITY_ADMIN_PASSWORD: ${IDENTITY_ADMIN_PASSWORD:?Set IDENTITY_ADMIN_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:8004:8000"
+    depends_on:
+      identity-db:
+        condition: service_healthy
+
+  orders-db:
+    image: postgres:13
+    container_name: orders-db
+    environment:
+      POSTGRES_USER: eventhub
+      POSTGRES_PASSWORD: eventhub_local
+      POSTGRES_DB: eventhub_orders
+    ports:
+      - "5432:5432"
+    volumes:
+      - orders-db-data:/var/lib/postgresql/data
+      - ./services/orders/sql/001_order_events.sql:/docker-entrypoint-initdb.d/001_order_events.sql:ro
+      - ./services/orders/sql/002_order_requests.sql:/docker-entrypoint-initdb.d/002_order_requests.sql:ro
+      - ./services/orders/sql/003_booking_sagas.sql:/docker-entrypoint-initdb.d/003_booking_sagas.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U eventhub -d eventhub_orders"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  availability-db:
+    image: postgres:13
+    environment:
+      POSTGRES_USER: eventhub
+      POSTGRES_PASSWORD: eventhub_local
+      POSTGRES_DB: eventhub_availability
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - availability-db-data:/var/lib/postgresql/data
+      - ./services/availability/sql/001_inventory.sql:/docker-entrypoint-initdb.d/001_inventory.sql:ro
+      - ./services/availability/sql/002_ticket_prices.sql:/docker-entrypoint-initdb.d/002_ticket_prices.sql:ro
+      - ./services/availability/sql/003_hold_prices.sql:/docker-entrypoint-initdb.d/003_hold_prices.sql:ro
+      - ./services/availability/sql/004_hold_payment.sql:/docker-entrypoint-initdb.d/004_hold_payment.sql:ro
+      - ./services/availability/sql/005_refunds.sql:/docker-entrypoint-initdb.d/005_refunds.sql:ro
+      - ./services/availability/sql/006_events.sql:/docker-entrypoint-initdb.d/006_events.sql:ro
+      - ./services/availability/sql/007_event_cancellation.sql:/docker-entrypoint-initdb.d/007_event_cancellation.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U eventhub -d eventhub_availability"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  payments-db:
+    image: postgres:13
+    environment:
+      POSTGRES_USER: eventhub
+      POSTGRES_PASSWORD: eventhub_local
+      POSTGRES_DB: eventhub_payments
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - payments-db-data:/var/lib/postgresql/data
+      - ./services/payments/sql/001_charges.sql:/docker-entrypoint-initdb.d/001_charges.sql:ro
+      - ./services/payments/sql/002_refunds.sql:/docker-entrypoint-initdb.d/002_refunds.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U eventhub -d eventhub_payments"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  tickets-db:
+    image: postgres:13
+    environment:
+      POSTGRES_USER: eventhub
+      POSTGRES_PASSWORD: eventhub_local
+      POSTGRES_DB: eventhub_tickets
+    ports:
+      - "127.0.0.1:5435:5432"
+    volumes:
+      - tickets-db-data:/var/lib/postgresql/data
+      - ./services/tickets/sql/001_tickets.sql:/docker-entrypoint-initdb.d/001_tickets.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U eventhub -d eventhub_tickets"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  orders:
+    build: ./services/orders
+    environment:
+      ORDERS_DATABASE_URL: postgresql://eventhub:eventhub_local@orders-db:5432/eventhub_orders
+      IDENTITY_URL: http://identity:8000
+      EVENTHUB_INTERNAL_KEY: ${EVENTHUB_INTERNAL_KEY:?Set EVENTHUB_INTERNAL_KEY in .env}
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      orders-db:
+        condition: service_healthy
+      identity:
+        condition: service_started
+
+  availability:
+    build: ./services/availability
+    environment:
+      AVAILABILITY_DATABASE_URL: postgresql://eventhub:eventhub_local@availability-db:5432/eventhub_availability
+      PAYMENT_PROVIDER_URL: http://payments:8000
+      IDENTITY_URL: http://identity:8000
+      EVENTHUB_INTERNAL_KEY: ${EVENTHUB_INTERNAL_KEY:?Set EVENTHUB_INTERNAL_KEY in .env}
+    ports:
+      - "127.0.0.1:8001:8000"
+    depends_on:
+      availability-db:
+        condition: service_healthy
+      payments:
+        condition: service_started
+      identity:
+        condition: service_started
+
+  booking-worker:
+    build: ./services/orders
+    command: ["python", "-m", "app.booking_worker"]
+    environment:
+      ORDERS_DATABASE_URL: postgresql://eventhub:eventhub_local@orders-db:5432/eventhub_orders
+      AVAILABILITY_URL: http://availability:8000
+      PAYMENT_PROVIDER_URL: http://payments:8000
+      TICKETS_URL: http://tickets:8000
+      PAYMENT_SIMULATION: success
+      EVENTHUB_INTERNAL_KEY: ${EVENTHUB_INTERNAL_KEY:?Set EVENTHUB_INTERNAL_KEY in .env}
+    depends_on:
+      orders-db:
+        condition: service_healthy
+      availability:
+        condition: service_started
+      payments:
+        condition: service_started
+      tickets:
+        condition: service_started
+
+  event-cancellation-worker:
+    build: ./services/availability
+    command: ["python", "-m", "app.event_cancellation_worker"]
+    environment:
+      AVAILABILITY_DATABASE_URL: postgresql://eventhub:eventhub_local@availability-db:5432/eventhub_availability
+      ORDER_SERVICE_URL: http://orders:8000
+      EVENTHUB_INTERNAL_KEY: ${EVENTHUB_INTERNAL_KEY:?Set EVENTHUB_INTERNAL_KEY in .env}
+    depends_on:
+      availability-db:
+        condition: service_healthy
+      orders:
+        condition: service_started
+
+  tickets:
+    build: ./services/tickets
+    environment:
+      TICKETS_DATABASE_URL: postgresql://eventhub:eventhub_local@tickets-db:5432/eventhub_tickets
+      AVAILABILITY_URL: http://availability:8000
+      PAYMENT_PROVIDER_URL: http://payments:8000
+      ORDER_SERVICE_URL: http://orders:8000
+      IDENTITY_URL: http://identity:8000
+      EVENTHUB_INTERNAL_KEY: ${EVENTHUB_INTERNAL_KEY:?Set EVENTHUB_INTERNAL_KEY in .env}
+    ports:
+      - "127.0.0.1:8003:8000"
+    depends_on:
+      tickets-db:
+        condition: service_healthy
+      availability:
+        condition: service_started
+      payments:
+        condition: service_started
+      identity:
+        condition: service_started
+
+  payments:
+    build: ./services/payments
+    environment:
+      PAYMENTS_DATABASE_URL: postgresql://eventhub:eventhub_local@payments-db:5432/eventhub_payments
+      EVENTHUB_INTERNAL_KEY: ${EVENTHUB_INTERNAL_KEY:?Set EVENTHUB_INTERNAL_KEY in .env}
+    ports:
+      - "127.0.0.1:8002:8000"
+    depends_on:
+      payments-db:
+        condition: service_healthy
+
+volumes:
+  orders-db-data:
+  availability-db-data:
+  payments-db-data:
+  tickets-db-data:
+  identity-db-data:
