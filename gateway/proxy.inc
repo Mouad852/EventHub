@@ -1,0 +1,10 @@
+proxy_http_version 1.1;
+proxy_set_header Host $host;
+proxy_set_header X-Forwarded-For $remote_addr;
+proxy_set_header X-Forwarded-Proto $scheme;
+proxy_set_header X-Internal-Key "";
+proxy_set_header Proxy "";
+proxy_connect_timeout 3s;
+proxy_read_timeout 15s;
+proxy_redirect ~^(/.*)$ /api/$gateway_service$1;
+proxy_pass http://$gateway_service:8000$service_path$is_args$args;
