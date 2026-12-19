@@ -1,0 +1,17 @@
+services:
+  notifications:
+    environment:
+      NOTIFICATION_SNS_ENABLED: "true"
+  notification-sns-worker:
+    image: eventhub-notifications:latest
+    command: ["python", "-m", "app.sns_outbox"]
+    environment:
+      NOTIFICATIONS_DATABASE_URL: postgresql://eventhub:eventhub_local@notifications-db:5432/eventhub_notifications
+      NOTIFICATION_SNS_TOPIC_ARN: ${EVENTHUB_SNS_TOPIC_ARN:?Run scripts/start_aws_notifications.py}
+      AWS_REGION: eu-west-3
+      AWS_ACCESS_KEY_ID: ${EVENTHUB_SNS_ACCESS_KEY_ID:?Run scripts/start_aws_notifications.py}
+      AWS_SECRET_ACCESS_KEY: ${EVENTHUB_SNS_SECRET_ACCESS_KEY:?Run scripts/start_aws_notifications.py}
+      AWS_SESSION_TOKEN: ${EVENTHUB_SNS_SESSION_TOKEN:?Run scripts/start_aws_notifications.py}
+    depends_on:
+      notifications-db:
+        condition: service_healthy

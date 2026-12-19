@@ -1,0 +1,9 @@
+services:
+  tickets:
+    environment:
+      TICKET_DOCUMENT_STORAGE: s3
+      TICKET_S3_BUCKET: ${EVENTHUB_S3_BUCKET:?Run scripts/start_aws_tickets.py}
+      AWS_REGION: eu-west-3
+      AWS_ACCESS_KEY_ID: ${EVENTHUB_AWS_ACCESS_KEY_ID:?Run scripts/start_aws_tickets.py}
+      AWS_SECRET_ACCESS_KEY: ${EVENTHUB_AWS_SECRET_ACCESS_KEY:?Run scripts/start_aws_tickets.py}
+      AWS_SESSION_TOKEN: ${EVENTHUB_AWS_SESSION_TOKEN:?Run scripts/start_aws_tickets.py}
