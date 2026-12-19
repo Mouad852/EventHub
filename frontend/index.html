@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>EventHub — bring people together</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+  <script src="/assets/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <a class="brand" href="/" aria-label="EventHub home"><span class="brand-mark">E<span>✳</span></span><span>EventHub<small>EVENTS, MADE HUMAN</small></span></a>
+      <div class="top-actions"><span id="account-label" class="account-label">Discover something new</span><button id="sign-in-button" class="button button-dark">Sign in <span aria-hidden="true">↗</span></button><button id="sign-out-button" class="button button-outline" hidden>Sign out</button></div>
+    </div>
+  </header>
+  <main class="shell">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="hero-copy"><div class="eyebrow"><span class="pulse"></span> FIND YOUR NEXT EXPERIENCE</div><h1 id="hero-title">Good things happen <em>together.</em></h1><p>Find your people, discover new ideas, and make room for moments worth remembering.</p><button class="button button-lime" data-go="discover">Explore events <span aria-hidden="true">↗</span></button></div>
+      <div class="hero-art" aria-hidden="true"><div class="orbit orbit-one"></div><div class="orbit orbit-two"></div><div class="hero-star">✳</div><div class="art-card"><span>YOUR NEXT STORY</span><strong>Starts here<span>↗</span></strong><small>REAL PEOPLE. REAL MOMENTS.</small></div><div class="art-dot"></div></div>
+    </section>
+    <nav class="workspace-nav" aria-label="Workspace">
+      <button class="nav-item active" data-go="discover">Discover</button>
+      <button class="nav-item" data-go="bookings" data-role="attendee" hidden>My bookings</button>
+      <button class="nav-item" data-go="organizer" data-role="organizer" hidden>My events</button>
+      <button class="nav-item" data-go="checkin" data-role="organizer administrator" hidden>Check-in</button>
+      <button class="nav-item" data-go="admin" data-role="administrator" hidden>Administration</button>
+      <button class="nav-item" data-go="messages" data-auth hidden>Messages</button>
+      <button class="nav-item" data-go="profile" data-auth hidden>Profile</button>
+    </nav>
+    <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+
+    <section id="view-discover" class="view">
+      <div class="section-heading"><div><span class="section-kicker">THE GOOD STUFF</span><h2>Discover events<span class="heading-dot">.</span></h2><p>Find something that feels like you.</p></div><span class="section-index">01 / EXPLORE</span></div>
+      <form id="search-form" class="search-panel"><label>Search<input name="keyword" placeholder="Event or keyword"></label><label>City<input name="city" placeholder="Any city"></label><label>Category<input name="category" placeholder="Any category"></label><label>From<input name="date_from" type="date"></label><label>To<input name="date_to" type="date"></label><button class="button button-dark" type="submit">Search ↗</button></form>
+      <div id="event-list" class="cards" aria-live="polite"></div><div id="event-pages" class="pagination"></div>
+      <div id="event-detail" class="panel detail" hidden></div>
+    </section>
+
+    <section id="view-bookings" class="view" hidden><div class="section-heading"><div><span class="section-kicker">YOUR PLANS</span><h2>My bookings<span class="heading-dot">.</span></h2><p>Follow your orders and access your tickets.</p></div><button class="button button-outline" id="refresh-bookings">Refresh ↻</button></div><div id="booking-list" class="stack"></div><div id="booking-pages" class="pagination"></div></section>
+
+    <section id="view-organizer" class="view" hidden><div class="section-heading"><div><span class="section-kicker">MAKE IT HAPPEN</span><h2>My events<span class="heading-dot">.</span></h2><p>Create an event, add tickets, and send it for approval.</p></div><span class="section-index">ORGANIZER SPACE</span></div>
+      <details class="panel create-panel"><summary>＋ &nbsp; Create an event</summary><form id="create-event-form" class="form-grid">
+        <label class="wide">Event title<input name="title" required maxlength="200" placeholder="Give your event a name"></label><label class="wide">Description<textarea name="description" maxlength="10000" rows="3" placeholder="What can people expect?"></textarea></label>
+        <label>Venue<input name="venue" required maxlength="200"></label><label>City<input name="city" required maxlength="100"></label><label>Category<input name="category" required maxlength="100"></label><label>Start date and time<input name="starts_at" type="datetime-local" required></label>
+        <div class="form-note wide">Add your first ticket type. Prices use minor units, e.g. 5000 for 50.00 MAD.</div><label>Ticket name<input name="ticket_name" required maxlength="100" value="General admission"></label><label>Capacity<input name="capacity" type="number" min="1" required></label><label>Price in minor units<input name="price_minor" type="number" min="1" required></label><label>Currency<input name="currency" value="MAD" pattern="[A-Z]{3}" maxlength="3" required></label><div class="wide"><button class="button button-dark" type="submit">Create event ↗</button></div>
+      </form></details><div id="organizer-list" class="stack"></div><div id="organizer-pages" class="pagination"></div><div id="organizer-detail" class="panel detail" hidden></div>
+    </section>
+
+    <section id="view-checkin" class="view" hidden><div class="section-heading"><div><span class="section-kicker">AT THE DOOR</span><h2>Check in<span class="heading-dot">.</span></h2><p>Validate a ticket code. Each ticket can be checked in once.</p></div></div><form id="checkin-form" class="panel inline-form"><label>Ticket code<input name="code" required maxlength="128" autocomplete="off" placeholder="Paste the attendee’s ticket code"></label><button class="button button-dark">Validate ticket ↗</button></form><div id="checkin-result"></div></section>
+
+    <section id="view-admin" class="view" hidden><div class="section-heading"><div><span class="section-kicker">KEEP THINGS RUNNING</span><h2>Administration<span class="heading-dot">.</span></h2><p>Review events, user access and booking issues.</p></div><span class="section-index">ADMIN SPACE</span></div><div class="admin-tabs"><button class="button button-outline" id="admin-events-button">Events</button><button class="button button-outline" id="admin-users-button">Users</button><button class="button button-outline" id="admin-sagas-button">Booking issues</button><button class="button button-outline" id="rebuild-button">Rebuild dashboard</button></div><div id="admin-events"><label class="filter-label">Filter by status<select id="admin-status"><option value="">All statuses</option><option>PENDING</option><option>PUBLISHED</option><option>SUSPENDED</option><option>DRAFT</option><option>CANCELLED</option><option>REMOVED</option></select></label><div id="admin-event-list" class="stack"></div><div id="admin-event-pages" class="pagination"></div></div><div id="admin-users" hidden><div id="admin-user-list" class="stack"></div><div id="admin-user-pages" class="pagination"></div></div><div id="admin-sagas" hidden><p class="muted">These bookings are still being retried. Review the cause before scheduling an earlier retry.</p><label class="filter-label">Minimum consecutive failures<select id="admin-sagas-min"><option value="5">5 failures</option><option value="3">3 failures</option><option value="1">1 failure</option></select></label><div id="admin-saga-list" class="stack"></div><div id="admin-saga-pages" class="pagination"></div></div></section>
+
+    <section id="view-messages" class="view" hidden><div class="section-heading"><div><span class="section-kicker">IN THE LOOP</span><h2>Messages<span class="heading-dot">.</span></h2><p>Your booking confirmations, reminders and cancellations.</p></div><button class="button button-outline" id="refresh-messages">Refresh ↻</button></div><div id="message-list" class="stack"></div></section>
+    <section id="view-profile" class="view" hidden><div class="section-heading"><div><span class="section-kicker">YOUR ACCOUNT</span><h2>Profile<span class="heading-dot">.</span></h2><p>Keep your details up to date.</p></div></div><form id="profile-form" class="panel form-grid"><label>Display name<input name="display_name" required maxlength="120"></label><label>Email<input name="email" disabled></label><div class="wide"><button class="button button-dark">Save changes ↗</button></div></form></section>
+  </main>
+  <footer class="shell footer"><div class="brand-footer">EventHub<span>✳</span></div><p>Make space for good moments.</p><span>BUILT FOR PEOPLE, BY PEOPLE.</span></footer>
+  <dialog id="auth-dialog" class="dialog"><div class="dialog-head"><div><span class="section-kicker">WELCOME TO EVENTHUB</span><h2 id="auth-title">Good to see you<span class="heading-dot">.</span></h2></div><button id="close-auth" class="icon-button" aria-label="Close">×</button></div><p id="auth-description">Sign in to book events and manage your account.</p><form id="auth-form" class="auth-form"><label id="name-field" hidden>Display name<input name="display_name" maxlength="120" autocomplete="name"></label><label>Email<input name="email" type="email" required maxlength="254" autocomplete="email"></label><label>Password<input name="password" type="password" required minlength="1" maxlength="256" autocomplete="current-password"></label><label id="role-field" hidden>Account type<select name="role"><option value="attendee">Attendee</option><option value="organizer">Organizer</option></select></label><p id="auth-error" class="error" role="alert" hidden></p><button class="button button-dark auth-submit" type="submit">Sign in ↗</button></form><p class="auth-switch"><span id="auth-switch-text">New here?</span> <button id="auth-toggle" class="text-button">Create an account</button></p></dialog>
+</body>
+</html>
