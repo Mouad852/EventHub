@@ -10,8 +10,11 @@ from app.repository import PostgresTickets
 from app.verification import HttpReservationVerifier, InvalidReservation, VerificationUnavailable
 from app.access import AccessChecker, access_checker
 from app.security import Principal, current_user, require_internal
+from app.tracing import configure
+from app.storage import ticket_document_storage, TicketStorageUnavailable
 
-app = FastAPI(title="EventHub Tickets", version="0.1.0", description="Development only: authentication and authorization are not implemented.")
+app = FastAPI(title="EventHub Tickets", version="0.1.0", description="Development API with role and ownership checks.")
+configure("eventhub-tickets", app)
 
 
 def repository():
@@ -38,6 +41,11 @@ class CheckInRequest(BaseModel):
 
 class CancelTicketsRequest(BaseModel):
     force: bool = False
+
+
+class BlockIssuanceRequest(BaseModel):
+    hold_id: UUID
+    charge_id: UUID
 
 
 @app.get("/health/live")
@@ -86,6 +94,14 @@ def cancel_order_tickets(order_id: UUID, body: CancelTicketsRequest, repo: Annot
         raise HTTPException(409, str(exc)) from exc
 
 
+@app.post("/internal/orders/{order_id}/block-issuance", dependencies=[Depends(require_internal)])
+def block_issuance(order_id: UUID, body: BlockIssuanceRequest, repo: Annotated[PostgresTickets, Depends(repository)]):
+    try:
+        return {"status":"BLOCKED", "tickets":repo.block_issuance(order_id, body.hold_id, body.charge_id)}
+    except Conflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 @app.get("/tickets/{ticket_id}/download", response_class=PlainTextResponse)
 def download_ticket(ticket_id: UUID, repo: Annotated[PostgresTickets, Depends(repository)], user: Annotated[Principal, Depends(current_user)], access: Annotated[AccessChecker, Depends(access_checker)]):
     try:
@@ -96,7 +112,11 @@ def download_ticket(ticket_id: UUID, repo: Annotated[PostgresTickets, Depends(re
         raise HTTPException(403, "Ticket access denied")
     content = (f"EventHub ticket\nTicket: {ticket.ticket_id}\nOrder: {ticket.order_id}\n"
                f"Code: {ticket.code}\nStatus: {ticket.status}\n")
-    return PlainTextResponse(content, headers={"Content-Disposition": f'attachment; filename="ticket-{ticket_id}.txt"'})
+    try:
+        document = ticket_document_storage().store_and_read(ticket_id, content.encode("utf-8"))
+    except TicketStorageUnavailable as exc:
+        raise HTTPException(503, "Ticket document storage is unavailable") from exc
+    return PlainTextResponse(document.decode("utf-8"), headers={"Content-Disposition": f'attachment; filename="ticket-{ticket_id}.txt"', "Cache-Control":"no-store"})
 
 
 @app.post("/check-in")

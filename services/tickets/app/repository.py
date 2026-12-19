@@ -15,6 +15,8 @@ class PostgresTickets:
         with psycopg.connect(self.url) as conn:
             lock = int.from_bytes(order_id.bytes[:8], "big", signed=True)
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (lock,))
+            if conn.execute("SELECT 1 FROM ticket_issuance_blocks WHERE order_id=%s", (order_id,)).fetchone():
+                raise Conflict("Ticket issuance is blocked for this order")
             existing = conn.execute("SELECT hold_id,charge_id,quantity FROM ticket_issuances WHERE order_id=%s", (order_id,)).fetchone()
             if existing:
                 if existing != (hold_id, charge_id, quantity):
@@ -29,6 +31,26 @@ class PostgresTickets:
                 conn.execute("INSERT INTO ticket_index(ticket_id,order_id,code) VALUES (%s,%s,%s)", (ticket_id, order_id, code))
                 data = {"ticket_id":str(ticket_id), "order_id":str(order_id), "hold_id":str(hold_id), "code":code}
                 conn.execute("INSERT INTO ticket_events(event_id,ticket_id,sequence_number,event_type,schema_version,payload) VALUES (%s,%s,1,'TicketIssued',1,%s)", (uuid4(), ticket_id, Jsonb(data)))
+            return self._list(conn, order_id)
+
+    def block_issuance(self, order_id: UUID, hold_id: UUID, charge_id: UUID) -> list[Ticket]:
+        """Fence issuance and revoke unused tickets in the same transaction."""
+        with psycopg.connect(self.url) as conn:
+            lock = int.from_bytes(order_id.bytes[:8], "big", signed=True)
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (lock,))
+            blocked = conn.execute("SELECT hold_id,charge_id FROM ticket_issuance_blocks WHERE order_id=%s", (order_id,)).fetchone()
+            existing = conn.execute("SELECT hold_id,charge_id FROM ticket_issuances WHERE order_id=%s", (order_id,)).fetchone()
+            if (blocked and blocked != (hold_id, charge_id)) or (existing and existing != (hold_id, charge_id)):
+                raise Conflict("Reservation or payment does not match ticket issuance")
+            rows = conn.execute("SELECT ticket_id FROM ticket_index WHERE order_id=%s ORDER BY ticket_id FOR UPDATE", (order_id,)).fetchall()
+            tickets = [self._replay(conn, row[0]) for row in rows]
+            if any(ticket.status == "CHECKED_IN" for ticket in tickets):
+                raise Conflict("Used tickets require manual review")
+            conn.execute("INSERT INTO ticket_issuance_blocks(order_id,hold_id,charge_id) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING", (order_id,hold_id,charge_id))
+            for ticket in tickets:
+                if ticket.status == "ISSUED":
+                    version = conn.execute("SELECT MAX(sequence_number) FROM ticket_events WHERE ticket_id=%s", (ticket.ticket_id,)).fetchone()[0]
+                    conn.execute("INSERT INTO ticket_events(event_id,ticket_id,sequence_number,event_type,schema_version,payload) VALUES (%s,%s,%s,'TicketCancelled',1,%s)", (uuid4(),ticket.ticket_id,version+1,Jsonb({"reason":"issuance_compensation"})))
             return self._list(conn, order_id)
 
     def get(self, ticket_id: UUID) -> Ticket:
