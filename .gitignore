@@ -3,4 +3,7 @@ __pycache__/
 .pytest_cache/
 *.py[cod]
 .env
+.eventhub-aws-bucket
+.eventhub-aws-audit.json
 *.egg-info/
+node_modules/
