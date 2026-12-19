@@ -1,0 +1,86 @@
+rule_files:
+  - alerts.yml
+evaluation_interval: 1m
+tests:
+  - name: target violations fire after the waiting period
+    interval: 1m
+    input_series:
+      - series: 'eventhub_sli_ratio{job="eventhub-orders",instance="orders:8000",sli="booking"}'
+        values: '0.98+0x7'
+      - series: 'eventhub_sli_cohort_total{job="eventhub-orders",instance="orders:8000",sli="booking"}'
+        values: '20+0x7'
+      - series: 'eventhub_sli_ratio{job="eventhub-orders",instance="orders:8000",sli="payment"}'
+        values: '0.99+0x7'
+      - series: 'eventhub_sli_cohort_total{job="eventhub-orders",instance="orders:8000",sli="payment"}'
+        values: '20+0x7'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: BookingSLOBelowTarget
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: BookingSLOBelowTarget
+        exp_alerts:
+          - exp_labels: {job: eventhub-orders, instance: "orders:8000", sli: booking, severity: warning}
+            exp_annotations:
+              summary: Booking completion is below its proposed 99% target
+              description: The rolling 24-hour booking cohort has at least 10 operations and is below target.
+      - eval_time: 6m
+        alertname: PaymentSLOBelowTarget
+        exp_alerts:
+          - exp_labels: {job: eventhub-orders, instance: "orders:8000", sli: payment, severity: warning}
+            exp_annotations:
+              summary: Payment resolution is below its proposed 99.5% target
+              description: The rolling 24-hour payment cohort has at least 10 operations and is below target.
+  - name: small cohorts do not trigger SLO alerts
+    interval: 1m
+    input_series:
+      - series: 'eventhub_sli_ratio{job="eventhub-orders",instance="orders:8000",sli="booking"}'
+        values: '0.5+0x7'
+      - series: 'eventhub_sli_cohort_total{job="eventhub-orders",instance="orders:8000",sli="booking"}'
+        values: '9+0x7'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: BookingSLOBelowTarget
+        exp_alerts: []
+  - name: an empty cohort does not indicate success or failure
+    interval: 1m
+    input_series:
+      - series: 'eventhub_sli_cohort_total{job="eventhub-orders",instance="orders:8000",sli="booking"}'
+        values: '0+0x7'
+      - series: 'eventhub_sli_cohort_total{job="eventhub-orders",instance="orders:8000",sli="payment"}'
+        values: '0+0x7'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: BookingSLOBelowTarget
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: PaymentSLOBelowTarget
+        exp_alerts: []
+  - name: unavailable order metrics trigger a scrape alert
+    interval: 1m
+    input_series:
+      - series: 'up{job="eventhub-orders",instance="orders:8000"}'
+        values: '0+0x4'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: OrderMetricsUnavailable
+        exp_alerts:
+          - exp_labels: {job: eventhub-orders, instance: "orders:8000", severity: warning}
+            exp_annotations:
+              summary: Prometheus cannot scrape the order metrics endpoint
+  - name: repeated booking failures trigger a review alert
+    interval: 1m
+    input_series:
+      - series: 'eventhub_sagas_needing_review{job="eventhub-orders",instance="orders:8000"}'
+        values: '1+0x7'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: BookingSagasNeedReview
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: BookingSagasNeedReview
+        exp_alerts:
+          - exp_labels: {job: eventhub-orders, instance: "orders:8000", severity: warning}
+            exp_annotations:
+              summary: One or more booking sagas need review
+              description: A non-terminal booking saga has at least five consecutive recorded failures.

@@ -1,0 +1,22 @@
+# Observability and service objectives
+
+These objectives are proposed local-development targets, not measured performance claims. The implementation exposes two rolling-window indicators from the order event store. The simulated payment provider and the small local dataset do not represent production traffic.
+
+| Indicator | Population | Good outcome | Proposed target |
+| --- | --- | --- | --- |
+| Booking completion | Orders created in the previous 24 hours that are at least 120 seconds old. | `OrderConfirmed` within 120 seconds of `OrderCreated`. | At least 99% |
+| Payment resolution | `PaymentStarted` events in the previous 24 hours that are at least 30 seconds old. | `PaymentSucceeded` or `PaymentDeclined` within 30 seconds. A decline is a valid resolved payment. | At least 99.5% |
+
+For each indicator the ratio is `good / total`. A new operation is excluded until its deadline has passed, so in-flight work is not prematurely counted as a failure. An empty cohort returns a null ratio; it is not treated as 100% success. The rolling 24-hour window and target are configurable design choices in code, not instructor-approved production commitments.
+
+Bookings that fail because of unavailable inventory or declined payment remain in the booking denominator. This is an end-to-end completion indicator, not a pure infrastructure-availability measure. The payment indicator measures the saga's ability to record a definite result; it is not a direct payment-provider uptime measurement. Booking cancellation after a completed confirmation does not undo that earlier completion. Deleted order streams disappear from later calculations, and the historical timestamps written before migration `005` may reflect transaction start rather than the actual event insertion time. These limitations must be considered when interpreting results.
+
+An authenticated administrator can inspect `GET /admin/slos` on the order service. It returns the measurement time, window, count of good and total operations, ratio (or null), deadline and target. `GET /internal/metrics` exposes Prometheus text-format gauges, protected by either the existing internal service key or a separate scrape-only bearer token. That bearer token cannot access other internal APIs. The ratio series is omitted for an empty cohort. These are rolling-window gauges, not monotonically increasing counters; do not apply Prometheus `rate()` to them.
+
+Local Compose starts Prometheus at http://127.0.0.1:9090, retaining local samples for 15 days. It scrapes the order metrics every 15 seconds using a dedicated token initialized from the ignored `.env` file into a Docker volume. The initialization container and Prometheus are the only services mounting that volume. This is local-development secret handling, not a production secret manager; use distinct random values and secure service authentication and TLS in production.
+
+The local alert rules show a warning in Prometheus when a booking or payment cohort has at least 10 mature operations and its ratio remains below its proposed target for five minutes. Separate warnings cover an order-metrics scrape failure and repeated booking-saga failures; see [saga operations](saga-operations.md) for the latter. Empty or very small cohorts do not trigger SLO alerts; an empty cohort is not reported as healthy. These simple rolling-window alerts use provisional targets and do not send email or other notifications. Alertmanager or another delivery mechanism, production retention, and calibration against real traffic remain open.
+
+Check the collector with `python scripts/prometheus_smoke.py` using the orders virtual environment. Validate the synthetic alert cases with `docker compose run --rm --no-deps --entrypoint /bin/promtool prometheus test rules /etc/prometheus/alerts_test.yml`. The tests cover below-target results, waiting periods, small and empty cohorts, and a failed scrape; they do not assert that a real production SLO is met.
+
+Run the order test suite for deterministic coverage of on-time, late, unresolved, declined, immature and empty cohorts. Report measured counts, measurement period, environment and observed ratios when sufficient real demonstration data exists. Local booking-to-function tracing is described in [distributed-tracing.md](distributed-tracing.md); structured cross-service logs, alerting, load testing, and a representative SLO measurement over production traffic remain open.

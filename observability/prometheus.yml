@@ -1,0 +1,14 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  - job_name: eventhub-orders
+    metrics_path: /internal/metrics
+    authorization:
+      credentials_file: /run/eventhub/metrics-token
+    static_configs:
+      - targets: ["orders:8000"]

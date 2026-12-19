@@ -1,0 +1,34 @@
+groups:
+  - name: eventhub-slos
+    rules:
+      - alert: BookingSLOBelowTarget
+        expr: eventhub_sli_ratio{job="eventhub-orders",sli="booking"} < 0.99 and on(job,instance,sli) eventhub_sli_cohort_total{job="eventhub-orders",sli="booking"} >= 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Booking completion is below its proposed 99% target
+          description: The rolling 24-hour booking cohort has at least 10 operations and is below target.
+      - alert: PaymentSLOBelowTarget
+        expr: eventhub_sli_ratio{job="eventhub-orders",sli="payment"} < 0.995 and on(job,instance,sli) eventhub_sli_cohort_total{job="eventhub-orders",sli="payment"} >= 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Payment resolution is below its proposed 99.5% target
+          description: The rolling 24-hour payment cohort has at least 10 operations and is below target.
+      - alert: OrderMetricsUnavailable
+        expr: up{job="eventhub-orders"} == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Prometheus cannot scrape the order metrics endpoint
+      - alert: BookingSagasNeedReview
+        expr: eventhub_sagas_needing_review{job="eventhub-orders"} > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: One or more booking sagas need review
+          description: A non-terminal booking saga has at least five consecutive recorded failures.
