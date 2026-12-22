@@ -7,3 +7,7 @@ __pycache__/
 .eventhub-aws-audit.json
 *.egg-info/
 node_modules/
+
+# Generated report build files, archives and previews
+/output/
+/tmp/

@@ -1,4 +1,26 @@
 services:
+  gateway:
+    image: nginx:1.29-alpine
+    ports:
+      - "127.0.0.1:8088:8080"
+    volumes:
+      - ./gateway/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./gateway/proxy.inc:/etc/nginx/eventhub-proxy.inc:ro
+      - ./frontend:/usr/share/nginx/html:ro
+    depends_on:
+      identity:
+        condition: service_started
+      orders:
+        condition: service_started
+      availability:
+        condition: service_started
+      tickets:
+        condition: service_started
+      notifications:
+        condition: service_started
+      dashboard:
+        condition: service_started
+
   identity-db:
     image: postgres:13
     environment:
@@ -21,6 +43,8 @@ services:
     command: ["sh", "-c", "python -m app.bootstrap && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
     environment:
       IDENTITY_DATABASE_URL: postgresql://eventhub:eventhub_local@identity-db:5432/eventhub_identity
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+      EVENTHUB_INTERNAL_KEY: ${EVENTHUB_INTERNAL_KEY:?Set EVENTHUB_INTERNAL_KEY in .env}
       IDENTITY_ADMIN_EMAIL: ${IDENTITY_ADMIN_EMAIL:?Set IDENTITY_ADMIN_EMAIL in .env}
       IDENTITY_ADMIN_PASSWORD: ${IDENTITY_ADMIN_PASSWORD:?Set IDENTITY_ADMIN_PASSWORD in .env}
     ports:
@@ -37,12 +61,16 @@ services:
       POSTGRES_PASSWORD: eventhub_local
       POSTGRES_DB: eventhub_orders
     ports:
-      - "5432:5432"
+      - "${EVENTHUB_ORDERS_DB_BIND:-127.0.0.1}:5432:5432"
     volumes:
       - orders-db-data:/var/lib/postgresql/data
       - ./services/orders/sql/001_order_events.sql:/docker-entrypoint-initdb.d/001_order_events.sql:ro
       - ./services/orders/sql/002_order_requests.sql:/docker-entrypoint-initdb.d/002_order_requests.sql:ro
       - ./services/orders/sql/003_booking_sagas.sql:/docker-entrypoint-initdb.d/003_booking_sagas.sql:ro
+      - ./services/orders/sql/004_order_outbox.sql:/docker-entrypoint-initdb.d/004_order_outbox.sql:ro
+      - ./services/orders/sql/005_event_timestamps.sql:/docker-entrypoint-initdb.d/005_event_timestamps.sql:ro
+      - ./services/orders/sql/006_booking_trace_context.sql:/docker-entrypoint-initdb.d/006_booking_trace_context.sql:ro
+      - ./services/orders/sql/007_saga_operations.sql:/docker-entrypoint-initdb.d/007_saga_operations.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U eventhub -d eventhub_orders"]
       interval: 5s
@@ -66,6 +94,8 @@ services:
       - ./services/availability/sql/005_refunds.sql:/docker-entrypoint-initdb.d/005_refunds.sql:ro
       - ./services/availability/sql/006_events.sql:/docker-entrypoint-initdb.d/006_events.sql:ro
       - ./services/availability/sql/007_event_cancellation.sql:/docker-entrypoint-initdb.d/007_event_cancellation.sql:ro
+      - ./services/availability/sql/008_availability_outbox.sql:/docker-entrypoint-initdb.d/008_availability_outbox.sql:ro
+      - ./services/availability/sql/009_compensation_fence.sql:/docker-entrypoint-initdb.d/009_compensation_fence.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U eventhub -d eventhub_availability"]
       interval: 5s
@@ -101,16 +131,249 @@ services:
     volumes:
       - tickets-db-data:/var/lib/postgresql/data
       - ./services/tickets/sql/001_tickets.sql:/docker-entrypoint-initdb.d/001_tickets.sql:ro
+      - ./services/tickets/sql/002_issuance_blocks.sql:/docker-entrypoint-initdb.d/002_issuance_blocks.sql:ro
+      - ./services/tickets/sql/003_ticket_outbox.sql:/docker-entrypoint-initdb.d/003_ticket_outbox.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U eventhub -d eventhub_tickets"]
       interval: 5s
       timeout: 5s
       retries: 10
 
+  dashboard-db:
+    image: postgres:13
+    environment:
+      POSTGRES_USER: eventhub
+      POSTGRES_PASSWORD: eventhub_local
+      POSTGRES_DB: eventhub_dashboard
+    ports:
+      - "127.0.0.1:5437:5432"
+    volumes:
+      - dashboard-db-data:/var/lib/postgresql/data
+      - ./services/dashboard/sql/001_projection.sql:/docker-entrypoint-initdb.d/001_projection.sql:ro
+      - ./services/dashboard/sql/002_ticket_projection.sql:/docker-entrypoint-initdb.d/002_ticket_projection.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U eventhub -d eventhub_dashboard"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  notifications-db:
+    image: postgres:13
+    environment:
+      POSTGRES_USER: eventhub
+      POSTGRES_PASSWORD: eventhub_local
+      POSTGRES_DB: eventhub_notifications
+    ports:
+      - "127.0.0.1:5438:5432"
+    volumes:
+      - notifications-db-data:/var/lib/postgresql/data
+      - ./services/notifications/sql/001_notifications.sql:/docker-entrypoint-initdb.d/001_notifications.sql:ro
+      - ./services/notifications/sql/002_reminder_reconciliation.sql:/docker-entrypoint-initdb.d/002_reminder_reconciliation.sql:ro
+      - ./services/notifications/sql/003_sns_outbox.sql:/docker-entrypoint-initdb.d/003_sns_outbox.sql:ro
+      - ./services/notifications/sql/004_email_delivery.sql:/docker-entrypoint-initdb.d/004_email_delivery.sql:ro
+      - ./services/notifications/sql/005_email_review_audit.sql:/docker-entrypoint-initdb.d/005_email_review_audit.sql:ro
+      - ./services/notifications/sql/006_email_feedback.sql:/docker-entrypoint-initdb.d/006_email_feedback.sql:ro
+      - ./services/notifications/sql/007_suppression_review.sql:/docker-entrypoint-initdb.d/007_suppression_review.sql:ro
+      - ./services/notifications/sql/008_email_preferences.sql:/docker-entrypoint-initdb.d/008_email_preferences.sql:ro
+      - ./services/notifications/sql/009_simulated_email.sql:/docker-entrypoint-initdb.d/009_simulated_email.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U eventhub -d eventhub_notifications"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  notifications:
+    build: ./services/notifications
+    environment: &notification-environment
+      NOTIFICATIONS_DATABASE_URL: postgresql://eventhub:eventhub_local@notifications-db:5432/eventhub_notifications
+      NOTIFICATION_SNS_ENABLED: ${NOTIFICATION_SNS_ENABLED:-false}
+      NOTIFICATION_EMAIL_ENABLED: ${NOTIFICATION_EMAIL_ENABLED:-true}
+      NOTIFICATION_EMAIL_MODE: ${NOTIFICATION_EMAIL_MODE:-simulated}
+      NOTIFICATIONS_URL: http://notifications:8000
+      ORDERS_URL: http://orders:8000
+      AVAILABILITY_URL: http://availability:8000
+      IDENTITY_URL: http://identity:8000
+      EVENTHUB_INTERNAL_KEY: ${EVENTHUB_INTERNAL_KEY:?Set EVENTHUB_INTERNAL_KEY in .env}
+      RABBITMQ_URL: amqp://eventhub:${EVENTHUB_RABBIT_PASSWORD:?Set EVENTHUB_RABBIT_PASSWORD in .env}@rabbitmq:5672/%2F
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+    ports:
+      - "127.0.0.1:8006:8000"
+    depends_on:
+      notifications-db:
+        condition: service_healthy
+
+  notification-simulated-email:
+    build: ./services/notifications
+    command: ["python", "-m", "app.email_delivery"]
+    environment:
+      NOTIFICATIONS_DATABASE_URL: postgresql://eventhub:eventhub_local@notifications-db:5432/eventhub_notifications
+      ORDERS_URL: http://orders:8000
+      AVAILABILITY_URL: http://availability:8000
+      IDENTITY_URL: http://identity:8000
+      EVENTHUB_INTERNAL_KEY: ${EVENTHUB_INTERNAL_KEY:?Set EVENTHUB_INTERNAL_KEY in .env}
+      NOTIFICATION_EMAIL_ENABLED: ${NOTIFICATION_EMAIL_ENABLED:-true}
+      NOTIFICATION_EMAIL_MODE: simulated
+    depends_on:
+      notifications-db:
+        condition: service_healthy
+      notifications:
+        condition: service_started
+
+  notification-events:
+    build: ./services/notifications
+    command: ["python", "-m", "app.events_worker"]
+    environment: *notification-environment
+    depends_on:
+      notifications-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      notifications:
+        condition: service_started
+
+  notification-reminders:
+    build: ./services/notifications
+    command: ["python", "-m", "app.reminder_worker"]
+    environment: *notification-environment
+    depends_on:
+      notifications-db:
+        condition: service_healthy
+      notifications:
+        condition: service_started
+
+  notification-reconciliation:
+    build: ./services/notifications
+    command: ["python", "-m", "app.reconciliation_worker"]
+    environment: *notification-environment
+    depends_on:
+      notifications-db:
+        condition: service_healthy
+      availability:
+        condition: service_started
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "127.0.0.1:16686:16686"
+
+  prometheus-token-init:
+    image: python:3.12-slim
+    command: ["python", "-c", "import os,pathlib; p=pathlib.Path('/run/eventhub/metrics-token'); p.write_text(os.environ['PROMETHEUS_METRICS_TOKEN']); os.chown(p,65534,65534); p.chmod(0o400)"]
+    environment:
+      PROMETHEUS_METRICS_TOKEN: ${PROMETHEUS_METRICS_TOKEN:?Set PROMETHEUS_METRICS_TOKEN in .env}
+    volumes:
+      - prometheus-token:/run/eventhub
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=15d"]
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - ./observability/alerts_test.yml:/etc/prometheus/alerts_test.yml:ro
+      - prometheus-token:/run/eventhub:ro
+      - prometheus-data:/prometheus
+    depends_on:
+      prometheus-token-init:
+        condition: service_completed_successfully
+      orders:
+        condition: service_started
+
+  rabbitmq:
+    image: rabbitmq:3.13
+    environment:
+      RABBITMQ_DEFAULT_USER: eventhub
+      RABBITMQ_DEFAULT_PASS: ${EVENTHUB_RABBIT_PASSWORD:?Set EVENTHUB_RABBIT_PASSWORD in .env}
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  dashboard:
+    build: ./services/dashboard
+    environment:
+      DASHBOARD_DATABASE_URL: postgresql://eventhub:eventhub_local@dashboard-db:5432/eventhub_dashboard
+      ORDERS_URL: http://orders:8000
+      AVAILABILITY_URL: http://availability:8000
+      TICKETS_URL: http://tickets:8000
+      IDENTITY_URL: http://identity:8000
+      EVENTHUB_INTERNAL_KEY: ${EVENTHUB_INTERNAL_KEY:?Set EVENTHUB_INTERNAL_KEY in .env}
+    ports:
+      - "127.0.0.1:8005:8000"
+    depends_on:
+      dashboard-db:
+        condition: service_healthy
+      identity:
+        condition: service_started
+      availability:
+        condition: service_started
+      orders:
+        condition: service_started
+
+  dashboard-consumer:
+    build: ./services/dashboard
+    command: ["python", "-m", "app.consumer"]
+    environment:
+      DASHBOARD_DATABASE_URL: postgresql://eventhub:eventhub_local@dashboard-db:5432/eventhub_dashboard
+      RABBITMQ_URL: amqp://eventhub:${EVENTHUB_RABBIT_PASSWORD:?Set EVENTHUB_RABBIT_PASSWORD in .env}@rabbitmq:5672/%2F
+    depends_on:
+      dashboard-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  tickets-outbox:
+    build: ./services/tickets
+    command: ["python", "-m", "app.outbox_relay"]
+    environment:
+      TICKETS_DATABASE_URL: postgresql://eventhub:eventhub_local@tickets-db:5432/eventhub_tickets
+      RABBITMQ_URL: amqp://eventhub:${EVENTHUB_RABBIT_PASSWORD:?Set EVENTHUB_RABBIT_PASSWORD in .env}@rabbitmq:5672/%2F
+    depends_on:
+      tickets-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  orders-outbox:
+    build: ./services/orders
+    command: ["python", "-m", "app.outbox_relay"]
+    environment:
+      OUTBOX_SOURCE: orders
+      OUTBOX_DATABASE_URL: postgresql://eventhub:eventhub_local@orders-db:5432/eventhub_orders
+      RABBITMQ_URL: amqp://eventhub:${EVENTHUB_RABBIT_PASSWORD:?Set EVENTHUB_RABBIT_PASSWORD in .env}@rabbitmq:5672/%2F
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+    depends_on:
+      orders-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  availability-outbox:
+    build: ./services/availability
+    command: ["python", "-m", "app.outbox_relay"]
+    environment:
+      OUTBOX_SOURCE: availability
+      OUTBOX_DATABASE_URL: postgresql://eventhub:eventhub_local@availability-db:5432/eventhub_availability
+      RABBITMQ_URL: amqp://eventhub:${EVENTHUB_RABBIT_PASSWORD:?Set EVENTHUB_RABBIT_PASSWORD in .env}@rabbitmq:5672/%2F
+    depends_on:
+      availability-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
   orders:
     build: ./services/orders
     environment:
       ORDERS_DATABASE_URL: postgresql://eventhub:eventhub_local@orders-db:5432/eventhub_orders
+      PROMETHEUS_METRICS_TOKEN: ${PROMETHEUS_METRICS_TOKEN:?Set PROMETHEUS_METRICS_TOKEN in .env}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
       IDENTITY_URL: http://identity:8000
       EVENTHUB_INTERNAL_KEY: ${EVENTHUB_INTERNAL_KEY:?Set EVENTHUB_INTERNAL_KEY in .env}
     ports:
@@ -125,6 +388,7 @@ services:
     build: ./services/availability
     environment:
       AVAILABILITY_DATABASE_URL: postgresql://eventhub:eventhub_local@availability-db:5432/eventhub_availability
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
       PAYMENT_PROVIDER_URL: http://payments:8000
       IDENTITY_URL: http://identity:8000
       EVENTHUB_INTERNAL_KEY: ${EVENTHUB_INTERNAL_KEY:?Set EVENTHUB_INTERNAL_KEY in .env}
@@ -143,6 +407,7 @@ services:
     command: ["python", "-m", "app.booking_worker"]
     environment:
       ORDERS_DATABASE_URL: postgresql://eventhub:eventhub_local@orders-db:5432/eventhub_orders
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
       AVAILABILITY_URL: http://availability:8000
       PAYMENT_PROVIDER_URL: http://payments:8000
       TICKETS_URL: http://tickets:8000
@@ -175,6 +440,10 @@ services:
     build: ./services/tickets
     environment:
       TICKETS_DATABASE_URL: postgresql://eventhub:eventhub_local@tickets-db:5432/eventhub_tickets
+      TICKET_DOCUMENT_STORAGE: ${TICKET_DOCUMENT_STORAGE:-local}
+      TICKET_S3_BUCKET: ${TICKET_S3_BUCKET:-}
+      AWS_REGION: ${AWS_REGION:-eu-west-3}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
       AVAILABILITY_URL: http://availability:8000
       PAYMENT_PROVIDER_URL: http://payments:8000
       ORDER_SERVICE_URL: http://orders:8000
@@ -196,6 +465,7 @@ services:
     build: ./services/payments
     environment:
       PAYMENTS_DATABASE_URL: postgresql://eventhub:eventhub_local@payments-db:5432/eventhub_payments
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
       EVENTHUB_INTERNAL_KEY: ${EVENTHUB_INTERNAL_KEY:?Set EVENTHUB_INTERNAL_KEY in .env}
     ports:
       - "127.0.0.1:8002:8000"
@@ -209,3 +479,8 @@ volumes:
   payments-db-data:
   tickets-db-data:
   identity-db-data:
+  dashboard-db-data:
+  notifications-db-data:
+  rabbitmq-data:
+  prometheus-token:
+  prometheus-data:
