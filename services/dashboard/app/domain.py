@@ -47,3 +47,29 @@ def project_order(events: list[tuple[int, str, dict]]) -> OrderView:
             values["cancelled"] = True
         values["applied_revision"] = revision
     return OrderView(**values)
+
+
+@dataclass(frozen=True)
+class TicketView:
+    order_id: UUID | None = None
+    status: str | None = None
+    redacted: bool = False
+    applied_revision: int = 0
+
+
+def project_ticket(events: list[tuple[int, str, dict]]) -> TicketView:
+    if any(name == "TicketRedacted" for _, name, _ in events):
+        return TicketView(redacted=True, applied_revision=2147483647)
+    view = TicketView()
+    for revision, name, data in events:
+        if revision != view.applied_revision + 1:
+            break
+        if name == "TicketIssued" and revision == 1 and view.status is None:
+            view = TicketView(order_id=UUID(data["order_id"]), status="ISSUED", applied_revision=revision)
+        elif name == "TicketCheckedIn" and view.status == "ISSUED":
+            view = TicketView(order_id=view.order_id, status="CHECKED_IN", applied_revision=revision)
+        elif name == "TicketCancelled" and view.status in {"ISSUED", "CHECKED_IN"}:
+            view = TicketView(order_id=view.order_id, status="CANCELLED", applied_revision=revision)
+        else:
+            raise ValueError("Invalid ticket event sequence")
+    return view

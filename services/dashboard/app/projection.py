@@ -4,7 +4,7 @@ from uuid import UUID
 import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
-from app.domain import project_order
+from app.domain import project_order, project_ticket
 
 LOCK_KEY = 703821901
 
@@ -24,7 +24,7 @@ class DashboardProjection:
         with psycopg.connect(self.url, row_factory=dict_row) as conn:
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (LOCK_KEY,))
             messages = fetch()
-            for table in ("projection_messages","projection_order_events","projection_orders","projection_holds","projection_inventory"):
+            for table in ("projection_messages","projection_order_events","projection_orders","projection_holds","projection_inventory","projection_ticket_events","projection_tickets"):
                 conn.execute("DELETE FROM " + table)
             for message in messages:
                 self._apply(conn, message)
@@ -34,7 +34,7 @@ class DashboardProjection:
         required = {"event_id","source","entity_id","revision","event_type","schema_version","payload"}
         if not isinstance(message, dict) or not required.issubset(message):
             raise ValueError("Invalid event envelope")
-        if message["schema_version"] != 1 or not isinstance(message["revision"], int) or isinstance(message["revision"], bool) or message["revision"] < 1:
+        if type(message["schema_version"]) is not int or message["schema_version"] != 1 or not isinstance(message["revision"], int) or isinstance(message["revision"], bool) or message["revision"] < 1:
             raise ValueError("Unsupported schema version or revision")
         entity = UUID(message["entity_id"])
         digest = hashlib.sha256(json.dumps(message, sort_keys=True, separators=(",",":"), ensure_ascii=False).encode()).hexdigest()
@@ -57,6 +57,28 @@ class DashboardProjection:
                 event_id=EXCLUDED.event_id,quantity=EXCLUDED.quantity,unit_price_minor=EXCLUDED.unit_price_minor,currency=EXCLUDED.currency,
                 confirmed=EXCLUDED.confirmed,refunded=EXCLUDED.refunded,cancelled=EXCLUDED.cancelled,redacted=EXCLUDED.redacted,applied_revision=EXCLUDED.applied_revision""",
                 (entity,view.event_id,view.quantity,view.unit_price_minor,view.currency,view.confirmed,view.refunded,view.cancelled,view.redacted,view.applied_revision))
+        elif source == "tickets":
+            if kind not in {"TicketIssued", "TicketCheckedIn", "TicketCancelled", "TicketRedacted"}:
+                raise ValueError("Unsupported ticket event")
+            if kind == "TicketIssued":
+                if set(payload) != {"order_id"} or message["revision"] != 1:
+                    raise ValueError("Invalid ticket issuance payload")
+                UUID(payload["order_id"])
+            elif payload or (kind == "TicketRedacted") != (message["revision"] == 2147483647):
+                raise ValueError("Invalid ticket event payload or revision")
+            current = conn.execute("SELECT redacted FROM projection_tickets WHERE ticket_id=%s", (entity,)).fetchone()
+            if current and current["redacted"] and kind != "TicketRedacted":
+                return
+            if kind == "TicketRedacted":
+                conn.execute("DELETE FROM projection_ticket_events WHERE ticket_id=%s", (entity,))
+            conn.execute("INSERT INTO projection_ticket_events(ticket_id,revision,event_type,payload) VALUES (%s,%s,%s,%s)",
+                         (entity,message["revision"],kind,Jsonb(payload)))
+            rows = conn.execute("SELECT revision,event_type,payload FROM projection_ticket_events WHERE ticket_id=%s ORDER BY revision", (entity,)).fetchall()
+            view = project_ticket([(r["revision"],r["event_type"],r["payload"]) for r in rows])
+            conn.execute("""INSERT INTO projection_tickets(ticket_id,order_id,status,redacted,applied_revision)
+                VALUES (%s,%s,%s,%s,%s) ON CONFLICT(ticket_id) DO UPDATE SET order_id=EXCLUDED.order_id,
+                status=EXCLUDED.status,redacted=EXCLUDED.redacted,applied_revision=EXCLUDED.applied_revision""",
+                (entity,view.order_id,view.status,view.redacted,view.applied_revision))
         elif source == "availability" and kind == "inventory":
             if UUID(payload["ticket_type_id"]) != entity:
                 raise ValueError("Inventory identifier mismatch")
@@ -85,6 +107,12 @@ class DashboardProjection:
             revenue = conn.execute("""SELECT currency,SUM(quantity * unit_price_minor) AS amount_minor FROM projection_orders
                 WHERE event_id=%s AND confirmed AND NOT refunded AND NOT cancelled AND NOT redacted AND unit_price_minor IS NOT NULL AND currency IS NOT NULL
                 GROUP BY currency ORDER BY currency""", (event_id,)).fetchall()
+            ticket_counts = conn.execute("""SELECT COUNT(*) FILTER (WHERE t.status='ISSUED') AS issued,
+                COUNT(*) FILTER (WHERE t.status='CHECKED_IN') AS checked_in,
+                COUNT(*) FILTER (WHERE t.status='CANCELLED') AS cancelled
+                FROM projection_tickets t JOIN projection_orders o ON o.order_id=t.order_id
+                WHERE o.event_id=%s AND NOT o.redacted AND NOT t.redacted""", (event_id,)).fetchone()
         revenue = [{"currency":row["currency"], "amount_minor":int(row["amount_minor"])} for row in revenue]
         return {"event_id":str(event_id),"capacity":capacity,"reserved_or_sold":used,"remaining_capacity":capacity-used,
-                "tickets_sold":order_totals["tickets_sold"],"unpriced_orders":order_totals["unpriced_orders"],"revenue_by_currency":revenue}
+                "tickets_sold":order_totals["tickets_sold"],"unpriced_orders":order_totals["unpriced_orders"],"revenue_by_currency":revenue,
+                "ticket_status_counts":dict(ticket_counts)}
