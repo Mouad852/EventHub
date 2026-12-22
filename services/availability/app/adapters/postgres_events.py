@@ -2,7 +2,17 @@
 from uuid import UUID, uuid4
 import psycopg
 from psycopg.rows import dict_row
-from app.domain.events import Event, EventConflict, EventNotFound, next_status
+from app.domain.events import (
+    Event,
+    EventConflict,
+    EventNotFound,
+    next_status,
+    validate_event_edit,
+    validate_submission,
+    validate_ticket_capacity,
+    validate_ticket_type_change,
+)
+
 
 
 class PostgresEvents:
@@ -26,6 +36,13 @@ class PostgresEvents:
                 raise EventNotFound("Event not found")
             return self._event(row)
 
+    def list_managed(self, organizer_id: UUID | None, status: str | None, limit: int, offset: int) -> list[Event]:
+        with psycopg.connect(self.database_url, row_factory=dict_row) as conn:
+            rows = conn.execute("""SELECT * FROM events WHERE (%s::uuid IS NULL OR organizer_id=%s)
+                AND (%s::text IS NULL OR status=%s) ORDER BY created_at DESC,event_id DESC LIMIT %s OFFSET %s""",
+                (organizer_id,organizer_id,status,status,limit,offset)).fetchall()
+            return [self._event(row) for row in rows]
+
     def get_by_ticket_type(self, ticket_type_id: UUID) -> Event:
         with psycopg.connect(self.database_url, row_factory=dict_row) as conn:
             row = conn.execute("SELECT e.* FROM events e JOIN ticket_inventory i ON i.event_id=e.event_id WHERE i.ticket_type_id=%s", (ticket_type_id,)).fetchone()
@@ -38,8 +55,7 @@ class PostgresEvents:
             row = conn.execute("SELECT * FROM events WHERE event_id=%s FOR UPDATE", (event_id,)).fetchone()
             if not row:
                 raise EventNotFound("Event not found")
-            if row["status"] in {"REMOVED", "CANCELLED"}:
-                raise EventConflict("Cannot edit a removed or cancelled event")
+            validate_event_edit(row["status"])
             row = conn.execute("""UPDATE events SET title=%s,description=%s,venue=%s,city=%s,category=%s,starts_at=%s,updated_at=clock_timestamp()
                 WHERE event_id=%s RETURNING *""", (title,description,venue,city,category,starts_at,event_id)).fetchone()
             return self._event(row)
@@ -54,8 +70,7 @@ class PostgresEvents:
             status = next_status(row["status"], action)
             if action == "submit":
                 count = conn.execute("SELECT count(*) AS n FROM ticket_inventory WHERE event_id=%s", (event_id,)).fetchone()["n"]
-                if not count:
-                    raise EventConflict("An event needs at least one ticket type before submission")
+                validate_submission(count)
             row = conn.execute("UPDATE events SET status=%s,updated_at=clock_timestamp() WHERE event_id=%s RETURNING *", (status,event_id)).fetchone()
             if action == "cancel":
                 conn.execute("INSERT INTO event_cancellation_jobs(event_id,status) VALUES (%s,'PENDING') ON CONFLICT (event_id) DO NOTHING", (event_id,))
@@ -66,8 +81,7 @@ class PostgresEvents:
             event = conn.execute("SELECT * FROM events WHERE event_id=%s FOR UPDATE", (event_id,)).fetchone()
             if not event:
                 raise EventNotFound("Event not found")
-            if event["status"] in {"CANCELLED", "REMOVED"}:
-                raise EventConflict("Cannot add ticket types to a removed or cancelled event")
+            validate_ticket_type_change(event["status"], adding=True)
             return conn.execute("""INSERT INTO ticket_inventory(ticket_type_id,event_id,name,capacity,price_minor,currency)
                 VALUES (%s,%s,%s,%s,%s,%s) RETURNING ticket_type_id,event_id,name,capacity,price_minor,currency""", (uuid4(),event_id,name,capacity,price_minor,currency)).fetchone()
 
@@ -82,15 +96,13 @@ class PostgresEvents:
             event = conn.execute("SELECT * FROM events WHERE event_id=%s FOR UPDATE", (event_id,)).fetchone()
             if not event:
                 raise EventNotFound("Event not found")
-            if event["status"] in {"CANCELLED", "REMOVED"}:
-                raise EventConflict("Cannot edit ticket types for this event")
+            validate_ticket_type_change(event["status"], adding=False)
             item = conn.execute("SELECT * FROM ticket_inventory WHERE ticket_type_id=%s AND event_id=%s FOR UPDATE", (ticket_type_id,event_id)).fetchone()
             if not item:
                 raise EventNotFound("Ticket type not found")
             conn.execute("UPDATE ticket_holds SET status='EXPIRED' WHERE ticket_type_id=%s AND status='ACTIVE' AND expires_at <= clock_timestamp()", (ticket_type_id,))
             used = conn.execute("SELECT COALESCE(SUM(quantity),0) AS n FROM ticket_holds WHERE ticket_type_id=%s AND status IN ('ACTIVE','PAYMENT_IN_PROGRESS','SOLD')", (ticket_type_id,)).fetchone()["n"]
-            if capacity < used:
-                raise EventConflict("Capacity cannot be below held and sold tickets")
+            validate_ticket_capacity(capacity, used)
             return conn.execute("""UPDATE ticket_inventory SET name=%s,capacity=%s,price_minor=%s,currency=%s
                 WHERE ticket_type_id=%s RETURNING ticket_type_id,event_id,name,capacity,price_minor,currency""", (name,capacity,price_minor,currency,ticket_type_id)).fetchone()
 

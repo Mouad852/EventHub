@@ -7,8 +7,7 @@ from uuid import UUID
 from app.domain.availability import VerifiedPayment, VerifiedRefund
 
 
-class PaymentVerificationUnavailable(Exception):
-    pass
+from app.application.ports import PaymentVerificationUnavailable
 
 
 class HttpPaymentVerifier:
