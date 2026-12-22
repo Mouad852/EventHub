@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 from psycopg.rows import dict_row
+from app.email_locks import USER_LOCK_NAMESPACE, user_lock_key
 
 
 class NotificationRepository:
@@ -35,7 +36,31 @@ class NotificationRepository:
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""", (message_id,message.message_key,message.order_id,message.user_id,message.event_id,message.kind,message.recipient_email,message.subject,message.body,fingerprint))
             if os.getenv("NOTIFICATION_SNS_ENABLED", "false").lower() == "true":
                 conn.execute("INSERT INTO notification_sns_outbox(message_id) VALUES (%s)", (message_id,))
+            if os.getenv("NOTIFICATION_EMAIL_ENABLED", "false").lower() == "true":
+                provider = os.getenv("NOTIFICATION_EMAIL_MODE", "ses")
+                if provider not in {"ses", "simulated"}:
+                    raise ValueError("Invalid email provider mode")
+                conn.execute("SELECT pg_advisory_xact_lock(%s,%s)", (USER_LOCK_NAMESPACE, user_lock_key(message.user_id)))
+                preference = conn.execute("SELECT email_enabled FROM notification_email_preferences WHERE user_id=%s", (message.user_id,)).fetchone()
+                if preference and preference["email_enabled"]:
+                    conn.execute("INSERT INTO notification_email_delivery(message_id,provider) VALUES (%s,%s)", (message_id, provider))
             return {"status": "sent"}
+
+    def email_preference(self, user_id):
+        with psycopg.connect(self.url, row_factory=dict_row) as conn:
+            row = conn.execute("SELECT email_enabled FROM notification_email_preferences WHERE user_id=%s", (user_id,)).fetchone()
+            return {"email_enabled": row["email_enabled"] if row else False}
+
+    def set_email_preference(self, user_id, enabled):
+        with psycopg.connect(self.url) as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(%s,%s)", (USER_LOCK_NAMESPACE, user_lock_key(user_id)))
+            conn.execute("""INSERT INTO notification_email_preferences(user_id,email_enabled) VALUES (%s,%s)
+                ON CONFLICT(user_id) DO UPDATE SET email_enabled=EXCLUDED.email_enabled,updated_at=clock_timestamp()""", (user_id,enabled))
+            if not enabled:
+                conn.execute("""UPDATE notification_email_delivery d SET status='CANCELLED',lease_token=NULL,
+                    lease_until=NULL,updated_at=clock_timestamp() FROM notification_messages m
+                    WHERE d.message_id=m.message_id AND m.user_id=%s AND d.status IN ('PENDING','CLAIMED')""", (user_id,))
+            return {"email_enabled": enabled}
 
     def schedule(self, reminder):
         with psycopg.connect(self.url) as conn:
@@ -66,6 +91,13 @@ class NotificationRepository:
     def messages(self, user_id):
         with psycopg.connect(self.url, row_factory=dict_row) as conn:
             return conn.execute("SELECT message_id,order_id,event_id,kind,subject,body,sent_at FROM notification_messages WHERE user_id=%s ORDER BY sent_at DESC LIMIT 100", (user_id,)).fetchall()
+
+    def simulated_emails(self, user_id):
+        with psycopg.connect(self.url, row_factory=dict_row) as conn:
+            return conn.execute("""SELECT m.message_id,m.order_id,m.event_id,m.kind,m.recipient_email,
+                m.subject,m.body,s.captured_at FROM notification_simulated_email s
+                JOIN notification_messages m ON m.message_id=s.message_id WHERE m.user_id=%s
+                ORDER BY s.captured_at DESC,m.message_id DESC LIMIT 100""", (user_id,)).fetchall()
 
     def claim(self):
         token = uuid4()

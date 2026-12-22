@@ -3,7 +3,8 @@ import logging
 import os
 import time
 from datetime import datetime
-from app.function import Missing, Retry, request
+from app.adapters.http_client import request
+from app.application.event_handler import Missing, Retry
 from app.repository import NotificationRepository
 
 def reconcile_one(repo):
