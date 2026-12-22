@@ -52,6 +52,7 @@ try:
                 return False
         wait_for(trace_complete, "complete booking-to-function trace", timeout=75)
         print("PASS: one trace includes order, booking worker, availability, payment, ticket, outbox, and notification function")
+        print(f"Open the synthetic trace: http://127.0.0.1:16686/trace/{trace_id}")
     assert call(8006,"/messages",headers=bearer(other_token)) == []
     def reminder_exists():
         with psycopg.connect(db(5438,"notifications")) as conn:

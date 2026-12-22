@@ -5,7 +5,9 @@ $targets = @(
     @{ Service='availability-db'; Database='eventhub_availability_test'; Folder='availability' },
     @{ Service='payments-db'; Database='eventhub_payments_test'; Folder='payments' },
     @{ Service='tickets-db'; Database='eventhub_tickets_test'; Folder='tickets' },
-    @{ Service='identity-db'; Database='eventhub_identity_test'; Folder='identity' }
+    @{ Service='identity-db'; Database='eventhub_identity_test'; Folder='identity' },
+    @{ Service='dashboard-db'; Database='eventhub_dashboard_test'; Folder='dashboard' },
+    @{ Service='notifications-db'; Database='eventhub_notifications_test'; Folder='notifications' }
 )
 Push-Location $repo
 try {
