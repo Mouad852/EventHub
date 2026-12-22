@@ -43,3 +43,17 @@ def require_internal(x_internal_key: Annotated[str | None, Header()] = None) -> 
         raise HTTPException(503, "Internal authentication is not configured")
     if not x_internal_key or not hmac.compare_digest(x_internal_key, expected):
         raise HTTPException(403, "Internal access denied")
+
+
+def require_metrics_access(x_internal_key: Annotated[str | None, Header()] = None,
+                           authorization: Annotated[str | None, Header()] = None) -> None:
+    """Accept the existing internal credential or a separate scrape-only token."""
+    internal = os.getenv("EVENTHUB_INTERNAL_KEY")
+    metrics = os.getenv("PROMETHEUS_METRICS_TOKEN")
+    if not internal and not metrics:
+        raise HTTPException(503, "Metrics authentication is not configured")
+    bearer = authorization[7:] if authorization and authorization.startswith("Bearer ") else None
+    if ((internal and x_internal_key and hmac.compare_digest(x_internal_key.encode(), internal.encode()))
+        or (metrics and bearer and hmac.compare_digest(bearer.encode(), metrics.encode()))):
+        return
+    raise HTTPException(403, "Metrics access denied")

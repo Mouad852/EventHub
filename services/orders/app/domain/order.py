@@ -95,6 +95,11 @@ class Order:
                     raise ValueError("Cannot request cancellation in current state")
                 order.status = OrderStatus.CANCELLING
 
+            elif event.event_type == "BookingCompensationStarted":
+                if order is None or order.status != OrderStatus.PENDING:
+                    raise ValueError("Cannot compensate order in current state")
+                order.status = OrderStatus.CANCELLING
+
             elif event.event_type in {"TicketsCancelled", "RefundSucceeded"}:
                 if order is None or order.status != OrderStatus.CANCELLING:
                     raise ValueError("Cancellation progress outside cancellation")

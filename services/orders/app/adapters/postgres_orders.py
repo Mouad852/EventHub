@@ -7,6 +7,7 @@ from psycopg.types.json import Jsonb
 
 from app.application.orders import IdempotencyConflict, OrderNotFound, InvalidOrderTransition
 from app.domain.order import Order, OrderEvent, OrderStatus
+from app.tracing import current_traceparent
 
 
 class PostgresOrderRepository:
@@ -22,6 +23,18 @@ class PostgresOrderRepository:
         if not rows:
             return None
         return Order.replay([OrderEvent(*row) for row in rows])
+
+    def list_for_attendee(self, attendee_id: UUID, limit: int, offset: int) -> list[Order]:
+        with psycopg.connect(self.database_url) as connection:
+            ids = [row[0] for row in connection.execute("""SELECT order_id FROM order_requests WHERE attendee_id=%s
+                ORDER BY created_at DESC, order_id DESC LIMIT %s OFFSET %s""", (attendee_id,limit,offset)).fetchall()]
+            if not ids:
+                return []
+            rows = connection.execute("SELECT order_id,event_type,schema_version,payload FROM order_events WHERE order_id=ANY(%s) ORDER BY order_id,sequence_number", (ids,)).fetchall()
+            streams = {order_id: [] for order_id in ids}
+            for order_id, kind, version, payload in rows:
+                streams[order_id].append(OrderEvent(kind,version,payload))
+            return [Order.replay(streams[order_id]) for order_id in ids]
 
     def request_cancellation(self, order_id: UUID) -> Order:
         with psycopg.connect(self.database_url) as connection:
@@ -80,6 +93,8 @@ class PostgresOrderRepository:
                 (attendee_id, idempotency_key, fingerprint, new_id),
             ).fetchone()
             if row:
+                parent = current_traceparent()
+                connection.execute("SELECT set_config('eventhub.traceparent', %s, true)", (parent or "",))
                 connection.execute(
                     """INSERT INTO order_events
                        (event_id, order_id, sequence_number, event_type, schema_version, payload)
@@ -88,7 +103,7 @@ class PostgresOrderRepository:
                      created_event.schema_version, Jsonb(created_event.data)),
                 )
                 connection.execute(
-                    "INSERT INTO booking_sagas(order_id, stage) VALUES (%s, 'HOLD')", (new_id,)
+                    "INSERT INTO booking_sagas(order_id, stage, traceparent) VALUES (%s, 'HOLD', %s)", (new_id,parent)
                 )
                 return Order.replay([created_event]), True
             existing = connection.execute(
