@@ -77,3 +77,8 @@ class IdentityRepository:
         with psycopg.connect(self.url, row_factory=dict_row) as conn:
             rows = conn.execute("SELECT * FROM identity_users ORDER BY created_at,user_id LIMIT %s OFFSET %s", (limit, offset)).fetchall()
         return [self._user(row) for row in rows]
+
+    def get_user(self, user_id: UUID) -> User | None:
+        with psycopg.connect(self.url, row_factory=dict_row) as conn:
+            row = conn.execute("SELECT * FROM identity_users WHERE user_id=%s", (user_id,)).fetchone()
+            return self._user(row) if row else None
