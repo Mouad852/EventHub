@@ -5,12 +5,7 @@ from urllib.request import Request, urlopen
 from uuid import UUID
 
 
-class VerificationUnavailable(Exception):
-    pass
-
-
-class InvalidReservation(Exception):
-    pass
+from app.application.ports import InvalidReservation, VerificationUnavailable
 
 
 class HttpReservationVerifier:

@@ -5,6 +5,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from uuid import UUID
 from fastapi import HTTPException
+from app.application.ports import AuthorizationUnavailable
 
 
 class AccessChecker:
@@ -18,13 +19,13 @@ class AccessChecker:
             with urlopen(Request(url, headers={"X-Internal-Key": self.internal_key}), timeout=2) as response:
                 return json.load(response)
         except (HTTPError, URLError, TimeoutError, OSError, ValueError) as exc:
-            raise HTTPException(503, "Authorization service unavailable") from exc
+            raise AuthorizationUnavailable("Authorization service unavailable") from exc
 
     def order_owner(self, order_id: UUID) -> UUID:
         try:
             return UUID(self._get(f"{self.orders_url}/internal/orders/{order_id}")["attendee_id"])
         except (KeyError, TypeError, ValueError) as exc:
-            raise HTTPException(503, "Authorization response invalid") from exc
+            raise AuthorizationUnavailable("Authorization response invalid") from exc
 
     def event_organizer(self, hold_id: UUID) -> UUID:
         try:
@@ -32,7 +33,7 @@ class AccessChecker:
             event = self._get(f"{self.availability_url}/internal/ticket-types/{hold['ticket_type_id']}/event")
             return UUID(event["organizer_id"])
         except (KeyError, TypeError, ValueError) as exc:
-            raise HTTPException(503, "Authorization response invalid") from exc
+            raise AuthorizationUnavailable("Authorization response invalid") from exc
 
 
 def access_checker() -> AccessChecker:
