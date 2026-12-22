@@ -67,8 +67,10 @@ function roleControls() {
 }
 function clearSession() {
   state.token = null; state.user = null; state.view = "discover"; sessionStorage.removeItem("eventhub_token");
-  for (const selector of ["#booking-list", "#organizer-list", "#organizer-detail", "#admin-event-list", "#admin-user-list", "#admin-saga-list", "#message-list", "#checkin-result"]) $(selector).replaceChildren();
+  for (const selector of ["#booking-list", "#organizer-list", "#organizer-detail", "#admin-event-list", "#admin-user-list", "#admin-saga-list", "#message-list", "#simulated-email-list", "#checkin-result"]) $(selector).replaceChildren();
   $("#organizer-detail").hidden = true; $("#event-detail").hidden = true;
+  $("#email-preference-form select").value = "false"; $("#email-preference-form select").disabled = true;
+  $("#email-preference-form button").disabled = true;
   all(".view").forEach(element => element.hidden = element.id !== "view-discover");
   all(".nav-item").forEach(element => element.classList.toggle("active", element.dataset.go === "discover"));
   roleControls();
@@ -87,7 +89,16 @@ async function navigate(view) {
     if (view === "organizer") await loadOrganizer();
     if (view === "admin") await loadAdminEvents();
     if (view === "messages") await loadMessages();
-    if (view === "profile") { $("#profile-form [name=display_name]").value = state.user.display_name; $("#profile-form [name=email]").value = state.user.email; }
+    if (view === "profile") {
+      $("#profile-form [name=display_name]").value = state.user.display_name; $("#profile-form [name=email]").value = state.user.email;
+      const token = state.token, userId = state.user.user_id, form = $("#email-preference-form");
+      form.elements.email_enabled.disabled = true; $("button", form).disabled = true;
+      const preference = await api("notifications", "/preferences");
+      if (state.token === token && state.user?.user_id === userId) {
+        form.elements.email_enabled.value = String(preference.email_enabled);
+        form.elements.email_enabled.disabled = false; $("button", form).disabled = false;
+      }
+    }
   } catch (error) { notice(errorMessage(error), true); }
 }
 
@@ -191,7 +202,7 @@ function ticketFields(ticket={}){return [field("Ticket name","name",ticket.name 
 async function showOrganizerEvent(event){
   const target=$("#organizer-detail");target.hidden=false;target.replaceChildren(node("div",{className:"detail-top"},node("div",{},badge(event.status),node("h3",{},event.title)),action("Close ×",async()=>{target.hidden=true;})));
   if(!["CANCELLED","REMOVED"].includes(event.status)){const edit=node("details",{},node("summary",{},"Edit event details"),eventForm(event));target.append(edit,node("hr",{className:"divider"}));}
-  try {const stats=await api("dashboard",`/events/${event.event_id}`);target.append(node("h3",{},"Event performance"),node("div",{className:"stats"},node("div",{className:"stat"},node("strong",{},stats.tickets_sold),node("span",{},"Tickets sold")),node("div",{className:"stat"},node("strong",{},stats.remaining_capacity),node("span",{},"Remaining")),node("div",{className:"stat"},node("strong",{},stats.revenue_by_currency.length?stats.revenue_by_currency.map(x=>currency(x.amount_minor,x.currency)).join(", "):"—"),node("span",{},"Revenue"))),node("p",{className:"muted"},"Dashboard figures update asynchronously."));} catch(error){target.append(node("p",{className:"muted"},`Dashboard unavailable: ${errorMessage(error)}`));}
+  try {const stats=await api("dashboard",`/events/${event.event_id}`),counts=stats.ticket_status_counts||{};target.append(node("h3",{},"Event performance"),node("div",{className:"stats"},node("div",{className:"stat"},node("strong",{},stats.tickets_sold),node("span",{},"Tickets sold")),node("div",{className:"stat"},node("strong",{},stats.remaining_capacity),node("span",{},"Remaining")),node("div",{className:"stat"},node("strong",{},stats.revenue_by_currency.length?stats.revenue_by_currency.map(x=>currency(x.amount_minor,x.currency)).join(", "):"—"),node("span",{},"Revenue")),node("div",{className:"stat"},node("strong",{},counts.issued??"—"),node("span",{},"Issued")),node("div",{className:"stat"},node("strong",{},counts.checked_in??"—"),node("span",{},"Checked in")),node("div",{className:"stat"},node("strong",{},counts.cancelled??"—"),node("span",{},"Cancelled"))),node("p",{className:"muted"},"Dashboard figures update asynchronously; ticket status and sales may update at different times."));} catch(error){target.append(node("p",{className:"muted"},`Dashboard unavailable: ${errorMessage(error)}`));}
   const types=await api("availability",`/events/${event.event_id}/ticket-types`);target.append(node("hr",{className:"divider"}),node("h3",{},"Ticket types"));
   for(const ticket of types){
     const info=node("details",{},node("summary",{},`${ticket.name} · ${currency(ticket.price_minor,ticket.currency)} · ${ticket.capacity} capacity`));
@@ -234,7 +245,24 @@ async function loadAdminSagas(){
   }
   pager("#admin-saga-pages","adminSagas",sagas.length,loadAdminSagas);
 }
-async function loadMessages(){const messages=await api("notifications","/messages");const list=$("#message-list");list.replaceChildren();if(!messages.length)empty(list,"No messages yet.");for(const message of messages)list.append(node("article",{className:"item"},node("div",{},badge(message.kind.toUpperCase()),node("h3",{},message.subject),node("p",{},message.body),node("p",{},formatDate(message.sent_at)))));}
+async function loadMessages(){
+  const messages = await api("notifications", "/messages");
+  let simulated = [], simulationUnavailable = false;
+  try { simulated = await api("notifications", "/simulated-emails"); }
+  catch (_) { simulationUnavailable = true; }
+  const list = $("#message-list"), emails = $("#simulated-email-list");
+  list.replaceChildren(); emails.replaceChildren();
+  if (!messages.length) empty(list, "No messages yet.");
+  if (simulationUnavailable) empty(emails, "Simulated email preview is unavailable.");
+  else if (!simulated.length) empty(emails, "No simulated emails yet.");
+  for (const message of messages) list.append(node("article", {className:"item"},
+    node("div", {}, badge(message.kind.toUpperCase()), node("h3", {}, message.subject),
+      node("p", {}, message.body), node("p", {}, formatDate(message.sent_at)))));
+  for (const email of simulated) emails.append(node("article", {className:"item"},
+    node("div", {}, badge("SIMULATED EMAIL"), node("h3", {}, email.subject),
+      node("p", {}, `To: ${email.recipient_email}`), node("p", {}, email.body),
+      node("p", {}, formatDate(email.captured_at)))));
+}
 
 all("[data-go]").forEach(button=>button.addEventListener("click",()=>navigate(button.dataset.go)));
 $("#sign-in-button").addEventListener("click",()=>openAuth());$("#close-auth").addEventListener("click",()=>$("#auth-dialog").close());$("#auth-toggle").addEventListener("click",()=>openAuth(state.authMode==="login"?"register":"login"));
@@ -242,8 +270,9 @@ $("#sign-out-button").addEventListener("click",async()=>{let revoked=true;try{aw
 $("#auth-form").addEventListener("submit",async e=>{e.preventDefault();const form=e.currentTarget,data=Object.fromEntries(new FormData(form)),button=$('.auth-submit');button.disabled=true;$("#auth-error").hidden=true;try{if(state.authMode==="register")await api("identity","/register",{body:{email:data.email,password:data.password,display_name:data.display_name,role:data.role}});const session=await api("identity","/login",{body:{email:data.email,password:data.password}});state.token=session.access_token;sessionStorage.setItem("eventhub_token",state.token);await refreshUser();form.reset();$("#auth-dialog").close();await navigate("discover");notice(`Welcome, ${state.user.display_name}.`);}catch(error){$("#auth-error").textContent=errorMessage(error);$("#auth-error").hidden=false;}finally{button.disabled=false;}});
 $("#search-form").addEventListener("submit",async e=>{e.preventDefault();const data=Object.fromEntries(new FormData(e.currentTarget));state.filters={};for(const key of ["keyword","city","category"])if(data[key].trim())state.filters[key]=data[key].trim();try{if(data.date_from)state.filters.date_from=new Date(`${data.date_from}T00:00:00`).toISOString();if(data.date_to){const end=new Date(`${data.date_to}T00:00:00`);end.setDate(end.getDate()+1);state.filters.date_to=end.toISOString();}state.offsets.events=0;await loadEvents();}catch(error){notice(errorMessage(error),true);}});
 $("#create-event-form").addEventListener("submit",async e=>{e.preventDefault();const form=e.currentTarget,data=Object.fromEntries(new FormData(form)),button=$("button[type=submit]",form);let created;button.disabled=true;try{created=await api("availability","/events",{body:{title:data.title,description:data.description,venue:data.venue,city:data.city,category:data.category,starts_at:new Date(data.starts_at).toISOString()}});await api("availability",`/events/${created.event_id}/ticket-types`,{body:{name:data.ticket_name,capacity:Number(data.capacity),price_minor:Number(data.price_minor),currency:data.currency}});form.reset();await loadOrganizer();notice("Event created. Submit it for approval when ready.");}catch(error){if(created){await loadOrganizer();notice(`Event created, but the ticket type could not be added: ${errorMessage(error)}. Open Manage to add it.`,true);}else notice(errorMessage(error),true);}finally{button.disabled=false;}});
-$("#checkin-form").addEventListener("submit",async e=>{e.preventDefault();try{const result=await api("tickets","/check-in",{body:{code:new FormData(e.currentTarget).get("code")}});$("#checkin-result").replaceChildren(node("div",{className:"notice"},`Ticket ${result.ticket_id} checked in successfully.`));e.currentTarget.reset();}catch(error){$("#checkin-result").replaceChildren(node("div",{className:"notice error"},errorMessage(error)));}});
+$("#checkin-form").addEventListener("submit",async e=>{e.preventDefault();const form=e.currentTarget;try{const result=await api("tickets","/check-in",{body:{code:new FormData(form).get("code")}});form.reset();$("#checkin-result").replaceChildren(node("div",{className:"notice"},`Ticket ${result.ticket_id} checked in successfully.`));}catch(error){$("#checkin-result").replaceChildren(node("div",{className:"notice error"},errorMessage(error)));}});
 $("#profile-form").addEventListener("submit",async e=>{e.preventDefault();try{await api("identity","/me",{method:"PATCH",body:{display_name:new FormData(e.currentTarget).get("display_name")}});await refreshUser();notice("Profile updated.");}catch(error){notice(errorMessage(error),true);}});
+$("#email-preference-form").addEventListener("submit",async e=>{e.preventDefault();const form=e.currentTarget,token=state.token,button=$("button",form);button.disabled=true;try{const result=await api("notifications","/preferences/email",{method:"PUT",body:{email_enabled:form.elements.email_enabled.value==="true"}});if(state.token===token&&state.user){form.elements.email_enabled.value=String(result.email_enabled);notice("Email preference saved.");}}catch(error){notice(errorMessage(error),true);}finally{if(state.token===token&&state.user)button.disabled=false;}});
 $("#refresh-bookings").addEventListener("click",()=>loadBookings().catch(error=>notice(errorMessage(error),true)));$("#refresh-messages").addEventListener("click",()=>loadMessages().catch(error=>notice(errorMessage(error),true)));
 $("#admin-events-button").addEventListener("click",()=>loadAdminEvents().catch(error=>notice(errorMessage(error),true)));$("#admin-users-button").addEventListener("click",()=>loadAdminUsers().catch(error=>notice(errorMessage(error),true)));$("#admin-status").addEventListener("change",()=>{state.offsets.adminEvents=0;loadAdminEvents().catch(error=>notice(errorMessage(error),true));});
 $("#admin-sagas-button").addEventListener("click",()=>loadAdminSagas().catch(error=>notice(errorMessage(error),true)));$("#admin-sagas-min").addEventListener("change",()=>{state.offsets.adminSagas=0;loadAdminSagas().catch(error=>notice(errorMessage(error),true));});

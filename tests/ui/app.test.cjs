@@ -34,6 +34,100 @@ function setup(fetcher, session = false) {
 function submit(w, form) { form.dispatchEvent(new w.Event("submit",{bubbles:true,cancelable:true})); }
 function buttonWithText(doc, text) { return [...doc.querySelectorAll("button")].find(item=>item.textContent.includes(text)); }
 
+test("successful check-in resets the form and keeps the success message", async () => {
+  let submitted;
+  const dom = setup(async (url, options = {}) => {
+    if (url === "/api/identity/me") return response(user("organizer", event.organizer_id));
+    if (url.startsWith("/api/availability/events?")) return response([]);
+    if (url === "/api/tickets/check-in") {
+      submitted = JSON.parse(options.body);
+      return response({ticket_id:"demo-ticket"});
+    }
+    throw new Error(`Unexpected endpoint ${url}`);
+  }, true);
+  const w = dom.window, d = w.document;
+  try {
+    await waitFor(() => !d.querySelector('[data-go="checkin"]').hidden, "organizer session");
+    d.querySelector('[data-go="checkin"]').click();
+    const form = d.querySelector("#checkin-form");
+    form.elements.code.value = "demo-ticket-code";
+    submit(w, form);
+    await waitFor(() => d.querySelector("#checkin-result").textContent.includes("successfully"), "check-in result");
+    assert.deepEqual(submitted, {code:"demo-ticket-code"});
+    assert.equal(form.elements.code.value, "");
+    assert.equal(d.querySelector("#checkin-result .error"), null);
+  } finally { dom.window.close(); }
+});
+
+test("simulated emails are explicitly labelled and rendered as text", async () => {
+  const dom = setup(async url => {
+    if (url === "/api/identity/me") return response(user("attendee"));
+    if (url.startsWith("/api/availability/events?")) return response([]);
+    if (url === "/api/notifications/messages") return response([]);
+    if (url === "/api/notifications/simulated-emails") return response([{
+      subject:"<img src=x>", body:"Local preview", recipient_email:"person@example.test", captured_at:"2028-01-01T00:00:00Z"
+    }]);
+    throw new Error(`Unexpected endpoint ${url}`);
+  }, true);
+  const d = dom.window.document;
+  try {
+    await waitFor(() => !d.querySelector('[data-go="messages"]').hidden, "session ready");
+    d.querySelector('[data-go="messages"]').click();
+    await waitFor(() => d.querySelector("#simulated-email-list h3"), "simulated email rendered");
+    assert.equal(d.querySelector("#simulated-email-list h3").textContent, "<img src=x>");
+    assert.equal(d.querySelector("#simulated-email-list img"), null);
+    assert.match(d.querySelector("#simulated-email-list").textContent, /SIMULATED EMAIL/);
+  } finally { dom.window.close(); }
+});
+
+test("in-app messages remain visible when the simulated email preview is unavailable", async () => {
+  const dom = setup(async url => {
+    if (url === "/api/identity/me") return response(user("attendee"));
+    if (url.startsWith("/api/availability/events?")) return response([]);
+    if (url === "/api/notifications/messages") return response([{
+      kind:"confirmation", subject:"Booking confirmed", body:"Your booking is ready", sent_at:"2028-01-01T00:00:00Z"
+    }]);
+    if (url === "/api/notifications/simulated-emails") return response({detail:"Unavailable"},503);
+    throw new Error(`Unexpected endpoint ${url}`);
+  }, true);
+  const d = dom.window.document;
+  try {
+    await waitFor(() => !d.querySelector('[data-go="messages"]').hidden, "session ready");
+    d.querySelector('[data-go="messages"]').click();
+    await waitFor(() => d.querySelector("#message-list h3"), "message rendered");
+    assert.equal(d.querySelector("#message-list h3").textContent, "Booking confirmed");
+    assert.match(d.querySelector("#simulated-email-list").textContent, /unavailable/);
+  } finally { dom.window.close(); }
+});
+
+test("user can opt in and out of email notifications", async () => {
+  let saved = false; const requests = [];
+  const dom = setup(async (url, options = {}) => {
+    if (url === "/api/identity/me") return response(user("attendee"));
+    if (url.startsWith("/api/availability/events?")) return response([]);
+    if (url === "/api/notifications/preferences") return response({email_enabled:saved});
+    if (url === "/api/notifications/preferences/email" && options.method === "PUT") {
+      const body = JSON.parse(options.body); requests.push(body.email_enabled); saved = body.email_enabled;
+      assert.equal(options.headers.get("Authorization"), "Bearer test-session");
+      return response({email_enabled:saved});
+    }
+    throw new Error(`Unexpected endpoint ${url}`);
+  }, true);
+  const w = dom.window, d = w.document;
+  try {
+    await waitFor(() => !d.querySelector('[data-go="profile"]').hidden, "session ready");
+    d.querySelector('[data-go="profile"]').click();
+    const form = d.querySelector("#email-preference-form"), select = form.elements.email_enabled;
+    await waitFor(() => !select.disabled, "preference loaded");
+    assert.equal(select.value, "false");
+    select.value = "true"; submit(w, form);
+    await waitFor(() => saved && !form.querySelector("button").disabled, "opt-in saved");
+    select.value = "false"; submit(w, form);
+    await waitFor(() => requests.length === 2 && !form.querySelector("button").disabled, "opt-out saved");
+    assert.deepEqual(requests, [true, false]);
+  } finally { dom.window.close(); }
+});
+
 test("attendee signs in, books, and event text is not interpreted as HTML", async () => {
   let bookingRequest; const bookingKeys=[];
   const dom=setup(async (url,options={})=>{
@@ -90,6 +184,27 @@ test("organizer creates an event and a priced ticket type", async () => {
     await waitFor(()=>created&&d.querySelector("#organizer-list").textContent.includes("Community gathering"),"created event displayed");
     assert.equal(eventRequest.title,"Community gathering"); assert.match(eventRequest.starts_at,/Z$/);
     assert.deepEqual(ticketRequest,{name:"General",capacity:20,price_minor:5000,currency:"MAD"});
+  } finally {dom.window.close();}
+});
+
+test("organizer sees ticket-derived status counts", async () => {
+  const dom=setup(async(url)=>{
+    if(url==="/api/identity/me") return response(user("organizer",event.organizer_id));
+    if(url.startsWith("/api/availability/events?")) return response([]);
+    if(url.startsWith("/api/availability/my/events?")) return response([event]);
+    if(url===`/api/dashboard/events/${event.event_id}`) return response({tickets_sold:3,remaining_capacity:17,revenue_by_currency:[],ticket_status_counts:{issued:1,checked_in:2,cancelled:1}});
+    if(url===`/api/availability/events/${event.event_id}/ticket-types`) return response([ticket]);
+    throw new Error(`Unexpected endpoint ${url}`);
+  },true);
+  const d=dom.window.document;
+  try {
+    await waitFor(()=>!d.querySelector('[data-go="organizer"]').hidden,"organizer session");
+    d.querySelector('[data-go="organizer"]').click();
+    await waitFor(()=>buttonWithText(d,"Manage"),"event list");
+    buttonWithText(d,"Manage").click();
+    await waitFor(()=>d.querySelector("#organizer-detail").textContent.includes("Checked in"),"ticket metrics");
+    const stats=[...d.querySelectorAll("#organizer-detail .stat")].map(item=>[item.querySelector("span").textContent,item.querySelector("strong").textContent]);
+    assert.deepEqual(stats.slice(-3),[["Issued","1"],["Checked in","2"],["Cancelled","1"]]);
   } finally {dom.window.close();}
 });
 
