@@ -60,3 +60,19 @@ def test_declined_charge_cannot_be_refunded(key):
     charge = repo.charge(uuid4(), 250, "MAD", key, "DECLINED")
     with pytest.raises(PaymentConflict):
         repo.refund(charge.charge_id, str(uuid4()))
+
+
+def test_simultaneous_refunds_with_different_keys_create_only_one(key):
+    repo = PostgresPayments(DB)
+    charge = repo.charge(uuid4(), 250, "MAD", key, "SUCCEEDED")
+    barrier = Barrier(2)
+    def refund(_):
+        barrier.wait(timeout=5)
+        try:
+            return repo.refund(charge.charge_id, str(uuid4())).status
+        except PaymentConflict:
+            return "conflict"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(refund, range(2))) == ["SUCCEEDED", "conflict"]
+    with psycopg.connect(DB) as conn:
+        assert conn.execute("SELECT count(*) FROM refunds WHERE charge_id=%s", (charge.charge_id,)).fetchone()[0] == 1
