@@ -1,0 +1,65 @@
+{
+  "description": "Selected spans from one synthetic local booking trace; other spans omitted.",
+  "rows": [
+    {
+      "service": "Orders",
+      "operation": "POST /orders",
+      "start_ms": 0.0,
+      "duration_ms": 32.132
+    },
+    {
+      "service": "Booking worker",
+      "operation": "Hold",
+      "start_ms": 416.978,
+      "duration_ms": 40.742
+    },
+    {
+      "service": "Availability",
+      "operation": "POST /holds",
+      "start_ms": 420.837,
+      "duration_ms": 36.08
+    },
+    {
+      "service": "Booking worker",
+      "operation": "Charge",
+      "start_ms": 507.768,
+      "duration_ms": 36.892
+    },
+    {
+      "service": "Payment",
+      "operation": "POST /charges",
+      "start_ms": 531.606,
+      "duration_ms": 12.4
+    },
+    {
+      "service": "Booking worker",
+      "operation": "Issue",
+      "start_ms": 612.275,
+      "duration_ms": 62.633
+    },
+    {
+      "service": "Tickets",
+      "operation": "POST /issues",
+      "start_ms": 615.675,
+      "duration_ms": 58.164
+    },
+    {
+      "service": "Booking worker",
+      "operation": "Confirm",
+      "start_ms": 691.556,
+      "duration_ms": 0.054
+    },
+    {
+      "service": "Orders outbox",
+      "operation": "Publish",
+      "start_ms": 1005.698,
+      "duration_ms": 11.685
+    },
+    {
+      "service": "Notification function",
+      "operation": "Handle event",
+      "start_ms": 1870.395,
+      "duration_ms": 0.109
+    }
+  ]
+}
