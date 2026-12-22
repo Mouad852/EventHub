@@ -2,7 +2,7 @@
 name = "eventhub-payment-simulator"
 version = "0.1.0"
 requires-python = ">=3.12,<3.14"
-dependencies = ["fastapi>=0.168,<1", "uvicorn[standard]>=0.30,<1", "psycopg[binary]>=3.2,<4"]
+dependencies = ["fastapi>=0.168,<1", "uvicorn[standard]>=0.30,<1", "psycopg[binary]>=3.2,<4", "opentelemetry-sdk>=1.30,<2", "opentelemetry-exporter-otlp-proto-http>=1.30,<2", "opentelemetry-instrumentation-fastapi>=0.51b0,<1", "opentelemetry-instrumentation-urllib>=0.51b0,<1"]
 [project.optional-dependencies]
 test = ["pytest>=8,<10", "httpx2>=2,<3"]
 [tool.pytest.ini_options]
