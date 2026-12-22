@@ -28,6 +28,7 @@ def context():
     app.dependency_overrides.clear()
     with psycopg.connect(DB) as conn:
         conn.execute("DELETE FROM ticket_events WHERE ticket_id IN (SELECT ticket_id FROM ticket_index WHERE order_id=%s)", (order,))
+        conn.execute("DELETE FROM ticket_outbox WHERE ticket_id IN (SELECT ticket_id FROM ticket_index WHERE order_id=%s)", (order,))
         conn.execute("DELETE FROM ticket_index WHERE order_id=%s", (order,))
         conn.execute("DELETE FROM ticket_issuances WHERE order_id=%s", (order,))
         conn.execute("DELETE FROM ticket_issuance_blocks WHERE order_id=%s", (order,))
