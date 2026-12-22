@@ -6,7 +6,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from app.adapters.postgres_availability import PostgresAvailability
-from app.domain.availability import CapacityUnavailable, Conflict, VerifiedPayment
+from app.domain.availability import CapacityUnavailable, Conflict, VerifiedPayment, VerifiedRefund
 from app.main import app, get_repository, get_payment_verifier
 from app.security import require_internal
 
@@ -44,6 +44,22 @@ def test_concurrent_requests_cannot_oversell(inventory):
             return "unavailable"
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert sorted(pool.map(reserve, range(2))) == ["held", "unavailable"]
+
+
+def test_concurrent_retries_for_same_order_return_one_hold(inventory):
+    repo, ticket_type = inventory
+    order_id = uuid4()
+    barrier = Barrier(2)
+    def reserve(_):
+        barrier.wait(timeout=5)
+        return repo.create_hold(order_id, ticket_type, 1)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.map(reserve, range(2))
+    assert first.hold_id == second.hold_id
+    with psycopg.connect(DB) as conn:
+        assert conn.execute("SELECT count(*) FROM ticket_holds WHERE order_id=%s", (order_id,)).fetchone()[0] == 1
+    with pytest.raises(Conflict, match="different hold"):
+        repo.create_hold(order_id, ticket_type, 2)
 
 def test_payment_hold_is_protected_and_retry_safe(inventory):
     repo, ticket_type = inventory
@@ -239,3 +255,103 @@ def test_release_sold_capacity_only_after_matching_refund(inventory):
     assert repo.release_refunded(hold.hold_id, refund).status == "RELEASED"
     assert repo.release_refunded(hold.hold_id, refund).status == "RELEASED"
     assert repo.create_hold(uuid4(), ticket_type, 1).status == "ACTIVE"
+
+
+def test_fenced_payment_in_progress_can_only_release_after_matching_refund(inventory):
+    repo, ticket_type = inventory
+    hold = repo.create_hold(uuid4(), ticket_type, 1)
+    repo.begin_payment(hold.hold_id)
+    payment = VerifiedPayment(uuid4(), hold.order_id, 100, "MAD", "SUCCEEDED")
+    with pytest.raises(Conflict):
+        repo.prepare_compensation(hold.hold_id, VerifiedPayment(payment.charge_id, uuid4(), 100, "MAD", "SUCCEEDED"))
+    with pytest.raises(Conflict):
+        repo.prepare_compensation(hold.hold_id, VerifiedPayment(payment.charge_id, hold.order_id, 99, "MAD", "SUCCEEDED"))
+    with pytest.raises(Conflict):
+        repo.prepare_compensation(hold.hold_id, VerifiedPayment(payment.charge_id, hold.order_id, 100, "MAD", "DECLINED"))
+    assert repo.prepare_compensation(hold.hold_id, payment).payment_charge_id == payment.charge_id
+    assert repo.prepare_compensation(hold.hold_id, payment).status == "PAYMENT_IN_PROGRESS"
+    with pytest.raises(Conflict, match="fenced"):
+        repo.commit_hold(hold.hold_id, payment)
+    with pytest.raises(Conflict):
+        repo.release_declined(hold.hold_id, VerifiedPayment(uuid4(), hold.order_id, 100, "MAD", "DECLINED"))
+    with pytest.raises(Conflict):
+        repo.release_refunded(hold.hold_id, VerifiedRefund(uuid4(), uuid4(), "SUCCEEDED"))
+    with pytest.raises(Conflict):
+        repo.release_refunded(hold.hold_id, VerifiedRefund(uuid4(), payment.charge_id, "PENDING"))
+    refund = VerifiedRefund(uuid4(), payment.charge_id, "SUCCEEDED")
+    assert repo.release_refunded(hold.hold_id, refund).status == "RELEASED"
+    assert repo.release_refunded(hold.hold_id, refund).status == "RELEASED"
+    assert repo.create_hold(uuid4(), ticket_type, 1).status == "ACTIVE"
+
+
+def test_compensation_fence_races_commit_without_losing_refunded_capacity(inventory):
+    repo, ticket_type = inventory
+    hold = repo.create_hold(uuid4(), ticket_type, 1)
+    repo.begin_payment(hold.hold_id)
+    payment = VerifiedPayment(uuid4(), hold.order_id, 100, "MAD", "SUCCEEDED")
+    barrier = Barrier(2)
+    def commit():
+        barrier.wait(timeout=5)
+        try:
+            return repo.commit_hold(hold.hold_id, payment).status
+        except Conflict:
+            return "fenced"
+    def prepare():
+        barrier.wait(timeout=5)
+        return repo.prepare_compensation(hold.hold_id, payment).status
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a, b = pool.submit(commit), pool.submit(prepare)
+        assert a.result() in {"SOLD", "fenced"}
+        assert b.result() in {"SOLD", "PAYMENT_IN_PROGRESS"}
+    with pytest.raises(Conflict):
+        repo.commit_hold(hold.hold_id, payment)
+    assert repo.release_refunded(hold.hold_id, VerifiedRefund(uuid4(), payment.charge_id, "SUCCEEDED")).status == "RELEASED"
+
+
+def test_unfenced_in_progress_hold_cannot_be_released_by_refund(inventory):
+    repo, ticket_type = inventory
+    hold = repo.create_hold(uuid4(), ticket_type, 1)
+    repo.begin_payment(hold.hold_id)
+    with pytest.raises(Conflict):
+        repo.release_refunded(hold.hold_id, VerifiedRefund(uuid4(), uuid4(), "SUCCEEDED"))
+    assert repo.get_hold(hold.hold_id).status == "PAYMENT_IN_PROGRESS"
+
+
+def test_prepare_compensation_api_requires_matching_provider_charge(inventory):
+    from app.adapters.payment_verifier import PaymentVerificationUnavailable
+    repo, ticket_type = inventory
+    hold = repo.create_hold(uuid4(), ticket_type, 1)
+    repo.begin_payment(hold.hold_id)
+    charge_id = uuid4()
+    class Verifier:
+        def get(self, charge):
+            return VerifiedPayment(charge, uuid4(), 100, "MAD", "SUCCEEDED")
+    app.dependency_overrides[get_repository] = lambda: repo
+    app.dependency_overrides[get_payment_verifier] = lambda: Verifier()
+    try:
+        with TestClient(app) as client:
+            assert client.post(f"/holds/{hold.hold_id}/prepare-compensation", json={"charge_id":str(charge_id)}).status_code == 409
+            def unavailable(_):
+                raise PaymentVerificationUnavailable("unavailable")
+            app.dependency_overrides[get_payment_verifier] = lambda: type("Unavailable", (), {"get":staticmethod(unavailable)})()
+            assert client.post(f"/holds/{hold.hold_id}/prepare-compensation", json={"charge_id":str(charge_id)}).status_code == 503
+        with psycopg.connect(DB) as conn:
+            assert conn.execute("SELECT compensation_pending,payment_charge_id FROM ticket_holds WHERE hold_id=%s", (hold.hold_id,)).fetchone() == (False, None)
+    finally:
+        app.dependency_overrides.pop(get_repository, None)
+        app.dependency_overrides.pop(get_payment_verifier, None)
+
+
+def test_compensation_cannot_reuse_another_holds_charge(inventory):
+    repo, ticket_type = inventory
+    with psycopg.connect(DB) as conn:
+        conn.execute("UPDATE ticket_inventory SET capacity=2 WHERE ticket_type_id=%s", (ticket_type,))
+    first = repo.create_hold(uuid4(), ticket_type, 1)
+    second = repo.create_hold(uuid4(), ticket_type, 1)
+    repo.begin_payment(first.hold_id); repo.begin_payment(second.hold_id)
+    charge = uuid4()
+    repo.prepare_compensation(first.hold_id, VerifiedPayment(charge, first.order_id, 100, "MAD", "SUCCEEDED"))
+    with pytest.raises(Conflict, match="already used"):
+        repo.prepare_compensation(second.hold_id, VerifiedPayment(charge, second.order_id, 100, "MAD", "SUCCEEDED"))
+    with psycopg.connect(DB) as conn:
+        assert conn.execute("SELECT compensation_pending,payment_charge_id FROM ticket_holds WHERE hold_id=%s", (second.hold_id,)).fetchone() == (False, None)

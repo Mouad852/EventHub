@@ -45,6 +45,23 @@ def test_publication_search_and_moderation(event):
     assert repo.transition(item.event_id, "remove").status == "REMOVED"
 
 
+def test_management_event_lists_enforce_owner_and_admin(event):
+    repo, item = event
+    app.dependency_overrides[get_event_repository] = lambda: repo
+    app.dependency_overrides[current_user] = lambda: Principal(item.organizer_id, "organizer")
+    try:
+        client = TestClient(app)
+        assert str(item.event_id) in {entry["event_id"] for entry in client.get("/my/events").json()}
+        assert client.get("/admin/events").status_code == 403
+        app.dependency_overrides[current_user] = lambda: Principal(uuid4(), "organizer")
+        assert str(item.event_id) not in {entry["event_id"] for entry in client.get("/my/events").json()}
+        app.dependency_overrides[current_user] = lambda: Principal(uuid4(), "administrator")
+        assert str(item.event_id) in {entry["event_id"] for entry in client.get("/admin/events?status=DRAFT").json()}
+        assert client.get("/admin/events?status=INVALID").status_code == 422
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_only_published_event_accepts_holds_and_suspension_blocks_new_payment(event):
     repo, item = event
     availability = PostgresAvailability(DB)
