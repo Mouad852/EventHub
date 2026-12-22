@@ -22,6 +22,7 @@ def projection():
     try:
         with psycopg.connect(url) as conn:
             conn.execute((Path(__file__).resolve().parents[1]/"sql"/"001_projection.sql").read_text(encoding="utf-8-sig"))
+            conn.execute((Path(__file__).resolve().parents[1]/"sql"/"002_ticket_projection.sql").read_text(encoding="utf-8-sig"))
         yield DashboardProjection(url)
     finally:
         with psycopg.connect(BASE, autocommit=True) as conn:
@@ -34,6 +35,52 @@ def order_event(order, revision, kind, payload):
 
 def snapshot(kind, entity, revision, payload):
     return {"event_id":f"test:{uuid4()}","source":"availability","entity_id":str(entity),"revision":revision,"event_type":kind,"schema_version":1,"payload":payload}
+
+
+def ticket_event(ticket, revision, kind, payload):
+    return {"event_id":f"tickets:{uuid4()}", "source":"tickets", "entity_id":str(ticket),
+            "revision":revision, "event_type":kind, "schema_version":1, "payload":payload}
+
+
+def test_ticket_projection_handles_out_of_order_replay_and_redaction(projection):
+    event, order, ticket = uuid4(), uuid4(), uuid4()
+    order_created = order_event(order,1,"OrderCreated",{"event_id":str(event),"quantity":1})
+    issued = ticket_event(ticket,1,"TicketIssued",{"order_id":str(order)})
+    checked_in = ticket_event(ticket,2,"TicketCheckedIn",{})
+    redacted = ticket_event(ticket,2147483647,"TicketRedacted",{})
+    for msg in (checked_in,order_created,issued,issued):
+        projection.apply(msg)
+    assert projection.get_event(event)["ticket_status_counts"] == {"issued":0,"checked_in":1,"cancelled":0}
+    before = projection.get_event(event)
+    assert projection.rebuild(lambda: [checked_in,issued,order_created]) == 3
+    assert projection.get_event(event) == before
+    projection.apply(redacted)
+    projection.apply(ticket_event(ticket,3,"TicketCancelled",{}))
+    assert projection.get_event(event)["ticket_status_counts"] == {"issued":0,"checked_in":0,"cancelled":0}
+    with psycopg.connect(projection.url) as conn:
+        assert conn.execute("SELECT event_type,payload FROM projection_ticket_events WHERE ticket_id=%s", (ticket,)).fetchall() == [("TicketRedacted",{})]
+        assert conn.execute("SELECT order_id,status,redacted FROM projection_tickets WHERE ticket_id=%s", (ticket,)).fetchone() == (None,None,True)
+
+
+def test_ticket_cancel_and_invalid_payload_do_not_expose_codes(projection):
+    event, order, ticket = uuid4(), uuid4(), uuid4()
+    projection.apply(order_event(order,1,"OrderCreated",{"event_id":str(event),"quantity":1}))
+    with pytest.raises(ValueError):
+        projection.apply(ticket_event(ticket,1,"TicketIssued",{"order_id":str(order),"code":"private-ticket-code"}))
+    projection.apply(ticket_event(ticket,1,"TicketIssued",{"order_id":str(order)}))
+    projection.apply(ticket_event(ticket,2,"TicketCancelled",{}))
+    assert projection.get_event(event)["ticket_status_counts"] == {"issued":0,"checked_in":0,"cancelled":1}
+
+
+def test_ticket_replay_failure_keeps_existing_projection(projection):
+    event, order, ticket = uuid4(), uuid4(), uuid4()
+    events = [order_event(order,1,"OrderCreated",{"event_id":str(event),"quantity":1}),
+              ticket_event(ticket,1,"TicketIssued",{"order_id":str(order)})]
+    projection.rebuild(lambda: events)
+    before = projection.get_event(event)
+    with pytest.raises(ValueError):
+        projection.rebuild(lambda: events + [ticket_event(ticket,2,"TicketCheckedIn",{"code":"secret"})])
+    assert projection.get_event(event) == before
 
 
 def test_out_of_order_delivery_deduplication_and_refund(projection):
@@ -105,10 +152,12 @@ def test_duplicate_id_with_changed_payload_is_rejected(projection):
 
 
 def test_dashboard_requires_event_owner_or_admin(projection, monkeypatch):
+    from app.main import projection_sources
     event, owner=uuid4(),uuid4()
-    monkeypatch.setenv("ORDERS_URL","http://orders")
-    monkeypatch.setenv("AVAILABILITY_URL","http://availability")
-    monkeypatch.setattr("app.main.source_get", lambda _: {"organizer_id":str(owner)})
+    class Sources:
+        def get_organizer(self, event_id): return owner
+        def fetch_events(self): raise AssertionError("Unauthorized replay must not fetch source events")
+    app.dependency_overrides[projection_sources] = Sources
     app.dependency_overrides[projector] = lambda: projection
     app.dependency_overrides[current_user] = lambda: Principal(uuid4(),"organizer")
     try:
@@ -117,5 +166,24 @@ def test_dashboard_requires_event_owner_or_admin(projection, monkeypatch):
             assert client.post("/rebuild").status_code == 403
             app.dependency_overrides[current_user] = lambda: Principal(owner,"organizer")
             assert client.get(f"/events/{event}").status_code == 200
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_rebuild_fails_closed_when_ticket_source_is_unavailable(projection, monkeypatch):
+    from app.application.dashboard import SourceUnavailable
+    from app.main import projection_sources
+    event, order = uuid4(), uuid4()
+    projection.apply(order_event(order,1,"OrderCreated",{"event_id":str(event),"quantity":1}))
+    before = projection.get_event(event)
+    class Sources:
+        def fetch_events(self): raise SourceUnavailable("Ticket source unavailable")
+    app.dependency_overrides[projection_sources] = Sources
+    app.dependency_overrides[projector] = lambda: projection
+    app.dependency_overrides[current_user] = lambda: Principal(uuid4(),"administrator")
+    try:
+        with TestClient(app) as client:
+            assert client.post("/rebuild").status_code == 503
+        assert projection.get_event(event) == before
     finally:
         app.dependency_overrides.clear()
