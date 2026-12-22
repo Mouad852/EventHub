@@ -1,5 +1,7 @@
 # EventHub — service responsibilities and contracts
 
+**Historical proposal:** for the implementation currently in this checkout, see [architecture](architecture.md) and the [event catalog](event-catalog.md). Statements below about gateway authentication and the message envelope describe proposed choices, not necessarily implemented behavior.
+
 Status: initial design proposal; not implemented or verified. Contracts below are conceptual, not final endpoint or message schemas. Each business service will use Python/FastAPI for its HTTP adapter, with application and domain layers independent of FastAPI.
 
 ## Actors and trust

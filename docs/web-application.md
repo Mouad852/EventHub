@@ -6,7 +6,7 @@ Start the local Compose stack and open http://127.0.0.1:8088/ . The gateway serv
 - Attendees can view ticket types, book, see their order history and ticket codes, download tickets, request cancellation and read messages. Payment is simulated. A booking submission retains its idempotency key in the current tab if the response is lost, so retrying that selection does not immediately create another order.
 - Organizers can create and edit events and ticket types, submit or cancel events, view their event dashboard, and check in tickets.
 - Administrators can list and moderate events, block or unblock users, rebuild the dashboard, review failed booking steps and check in tickets. The [booking issues view](saga-operations.md) offers audited retry scheduling without bypassing payment checks. Authorization remains enforced by the backend APIs.
-- All signed-in users can update their display name and read their messages.
+- All signed-in users can update their display name and read their messages. When the local email simulator is running, opted-in users can also view simulated email captures on the Messages page; no actual email is sent.
 
 Order, event-management and user lists support pagination; the notifications API currently returns at most 100 messages without pagination. Dashboard figures are eventually consistent. A pending booking or cancellation may take time, and the booking page has a refresh button. Event creation and first-ticket creation are separate API requests; if the ticket request fails, the draft event remains and the organizer can add a ticket type from Manage.
 
@@ -20,4 +20,4 @@ npm ci
 npm test
 ```
 
-The tests use mocked API responses to cover booking and retry behavior, organizer creation, administrator approval, text escaping, and sign-out on a failed revocation. `scripts/gateway_smoke.py` separately exercises real local services, including role-scoped order and event lists. The DOM tests are not a substitute for a visual browser review.
+The tests use mocked API responses to cover booking and retry behavior, organizer creation, administrator approval, text escaping, and sign-out on a failed revocation. `scripts/gateway_smoke.py` separately exercises real local services, including role-scoped order and event lists. A local browser check covered the signed-out discovery view at desktop and 390-pixel viewport widths, absence of horizontal overflow at the latter, and keyboard access to and dismissal of the sign-in dialog. Decorative hero artwork is hidden on small screens to prevent overlap with text. This targeted check is not a full accessibility audit or a review of every signed-in view.

@@ -1,5 +1,7 @@
 # Booking API and event contracts — draft
 
+**Historical proposal:** the implemented event format and current event list are documented in [the event catalog](../event-catalog.md). The HTTP status and envelope described below are not the current contract.
+
 Status: proposed; not implemented. Final schemas will be versioned and reflected in OpenAPI and the event catalog. No client may submit an authoritative price, payment status, role or ownership claim.
 
 ## Create an order
